@@ -1,44 +1,47 @@
 # omp-vox
 
-[![open.mp](https://img.shields.io/badge/open.mp-compatible-blue.svg)](https://open.mp)
-[![SA-MP](https://img.shields.io/badge/SA--MP-0.3.7-orange.svg)](https://sa-mp.mp)
-[![SampVoice](https://img.shields.io/badge/SampVoice-v11-green.svg)](https://github.com/AmyrAhmady/sampvoice)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/RaihanPrnwd/omp-vox/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-open.mp%20%7C%20SA%3AMP-orange.svg)](https://open.mp)
+[![Language](https://img.shields.io/badge/language-Pawn-informational.svg)](https://github.com/pawn-lang/compiler)
 
-A clean, ergonomic, zero-boilerplate Pawn voice communication library for **open.mp** and **SA-MP** roleplay servers, built on top of [SampVoice](https://github.com/AmyrAhmady/sampvoice) by AmyrAhmady.
+**Clean, Fast, Roleplay-Ready Voice Wrapper Include & Filterscript for open.mp & SA:MP** — built on top of [`SampVoice`](https://github.com/AmyrAhmady/sampvoice).
 
-`omp-vox` eliminates manual stream creation, speaker/listener handle routing, and push-to-talk key management boilerplate. It provides high-level APIs for **local proximity voice chat**, **walkie-talkie / handy-talky (HT) radio channels**, **1-on-1 private phone calls**, and **global admin voice broadcasts**.
-
----
-
-## Features
-
-- **Local Proximity Voice:** Per-player dynamic local streams (`SV_DLSTREAM`) with configurable range and distance changes on the fly.
-- **Handy Talky (HT) Radio:** Decimal frequency tuning (e.g. `104.5 MHz`), automatic dynamic channel creation and cleanup, frequency locking, and push-to-talk key binding.
-- **1-on-1 Phone Calls:** Point-to-point bi-directional calling with optional local voice pass-through so nearby players can overhear conversations.
-- **Global Admin Voice:** Global broadcast streams (`SV_GSTREAM`) for administrative announcements.
-- **Zero-Boilerplate Lifecycle:** Standard ALS hooking (`_ALS_`) for automatic stream cleanup on player disconnect and keypress dispatch.
-- **Roleplay Callbacks:** Granular custom callbacks (`OnVox*`) for UI notifications, walkie-talkie animation triggers, and call state management.
+`omp-vox v2.0.0` replaces raw stream management with ultra-short, memorable `Vox_*` functions and `OnVox*` callbacks for Proximity Voice (with Whisper/Normal/Shout/Megaphone presets), Radio/HT channels (with optional walkie-talkie EQ), 1-on-1 Phone Calls, and Global Admin Voice Broadcasts.
 
 ---
 
-## Prerequisites
+## What's New & Optimized in v2.0.0
 
-1. [SampVoice Server Plugin](https://github.com/AmyrAhmady/sampvoice) installed on your open.mp or SA-MP server.
-2. `sampvoice.inc` placed in your compiler's include path.
-3. Include `<sampvoice>` **before** `<omp_vox>`.
+- **Ultra-Short Function & Callback Names:** Refactored verbose v1.0 names into concise, intuitive `Vox_*` and `OnVox*` APIs (10 callbacks consolidated into 7), with built-in v1.0 backwards-compatibility aliases (`#define VOX_NO_COMPAT` to opt out).
+- **Zero `O(MAX_PLAYERS)` Connect/Disconnect Loops:** Proximity voice now uses native C++ `SvCreateSLStreamAtPlayer` (Static Local Streams) instead of manually looping over `MAX_PLAYERS` on every connect, disconnect, and voice toggle.
+- **Interior-Safe Lightweight Phone Streams:** 1-on-1 phone calls now use `SvCreateGStream` instead of 100 km 3D positional streams — zero 3D math overhead and reliable audio across any interior or virtual world.
+- **Packed Player Struct:** Consolidated 16 scattered `[MAX_PLAYERS]` arrays into a single cache-friendly `E_VOX_PLAYER` enum struct with 1-line cleanup.
+- **New Roleplay Features:**
+  - Built-in voice modes (`VOX_MODE_WHISPER` 4m, `VOX_MODE_NORMAL` 15m, `VOX_MODE_SHOUT` 35m, `VOX_MODE_MEGAPHONE` 65m) + `Vox_CycleMode()`.
+  - Global server mute (`Vox_Mute` / `Vox_IsMuted`) integrating `SvMutePlayerEnable` / `SvMutePlayerDisable`.
+  - Admin Push-To-Talk key (`[N]` by default) + dynamic runtime key re-binding (`Vox_SetKey`) for already-connected players.
+  - Optional Walkie-Talkie Radio EQ audio filter (`Vox_SetRadioEffect`) powered by SampVoice `SvEffectCreateParameq`.
+  - Client mic & plugin version checks (`Vox_HasMic`, `Vox_GetVersion`).
+  - Leak-free `Vox_Shutdown()` hooked on `OnGameModeExit` / `OnFilterScriptExit` so hot-reloading filterscripts never leaks streams or audio effects.
+- **Ready-to-Run Scripts Included:** Standalone [`filterscripts/omp_vox_fs.pwn`](filterscripts/omp_vox_fs.pwn) and full server-side [`examples/gamemode_example.pwn`](examples/gamemode_example.pwn).
 
 ---
 
 ## Installation
 
-### Via `sampctl`
+### Method 1: sampctl (Recommended)
+
 ```bash
 sampctl package install RaihanPrnwd/omp-vox
 ```
 
-### Manual Installation
-Download `include/omp_vox.inc` from this repository and copy it to your server's `qawno/include` or `pawno/include` folder:
+### Method 2: Manual
+
+1. Install the [`SampVoice`](https://github.com/AmyrAhmady/sampvoice) server plugin and `sampvoice.inc`.
+2. Copy [`include/omp_vox.inc`](include/omp_vox.inc) into your `include/` (or `qawno/include/`) directory.
+3. Include it right after `<sampvoice>`:
+
 ```pawn
 #include <open.mp>
 #include <sampvoice>
@@ -47,148 +50,222 @@ Download `include/omp_vox.inc` from this repository and copy it to your server's
 
 ---
 
-## Configuration Defines
+## Quick Start (Gamemode Example)
 
-Configure these macros before including `<omp_vox>` to override default behaviors:
+See the full runnable demo in [`examples/gamemode_example.pwn`](examples/gamemode_example.pwn).
+
+```pawn
+#include <open.mp>
+#include <sampvoice>
+#include <omp_vox>
+
+public OnGameModeInit()
+{
+    Vox_LockFreq(911.0, true);     // Persistent Police channel
+    Vox_SetRadioEffect(true);      // Walkie-talkie EQ on radio channels
+    return 1;
+}
+
+public OnPlayerConnect(playerid)
+{
+    Vox_SetLocal(playerid, true);              // Enable proximity voice (PTT: B)
+    Vox_SetMode(playerid, VOX_MODE_NORMAL);    // 15.0m default range
+    return 1;
+}
+
+public OnVoxTalk(playerid, bool:talking)
+{
+    if (talking)
+    {
+        SetPlayerChatBubble(playerid, "[Speaking...]", 0x44DD66FF, Vox_GetRange(playerid), 3000);
+    }
+    return 1;
+}
+
+public OnVoxRange(playerid, Float:range, VOX_MODE:mode)
+{
+    new name[16], msg[64];
+    Vox_GetModeName(mode, name);
+    format(msg, sizeof(msg), "[Voice] Mode: %s (%.1fm)", name, range);
+    SendClientMessage(playerid, 0x33CCFFFF, msg);
+    return 1;
+}
+```
+
+---
+
+## Standalone Filterscript
+
+Drop [`filterscripts/omp_vox_fs.pwn`](filterscripts/omp_vox_fs.pwn) into your `filterscripts/` directory, compile it, and load it in `config.json` (`side_scripts`) or `server.cfg` (`filterscripts`).
+
+### Built-In Commands
+
+| Command | Access | Description |
+|---|---|---|
+| `/vox` | Everyone | Show current voice mode, radio frequency, and call status |
+| `/vmode` | Everyone | Cycle range (`Whisper` -> `Normal` -> `Shout`, + `Megaphone` for admins) |
+| `/radio` | Everyone | Toggle radio (HT) power (hold **`Z`** to talk) |
+| `/freq <mhz>` | Everyone | Tune radio frequency (e.g., `/freq 101.5`) |
+| `/call <id>` | Everyone | Start a private 1-on-1 voice call |
+| `/hangup` | Everyone | End current phone call |
+| `/mutecall` | Everyone | Mute/unmute your microphone during a call |
+| `/avoice` | RCON Admin | Enable global admin voice broadcast (hold **`N`** to talk) |
+| `/vmute <id>` | RCON Admin | Server-wide voice mute/unmute a player |
+| `/veffect` | RCON Admin | Toggle walkie-talkie EQ audio filter on radio channels |
+
+### Cross-AMX Remote Bridges (`CallRemoteFunction`)
+
+```pawn
+CallRemoteFunction("VoxFS_SetLocal", "ii", playerid, 1);
+CallRemoteFunction("VoxFS_SetMode", "ii", playerid, _:VOX_MODE_SHOUT);
+CallRemoteFunction("VoxFS_SetRadio", "ii", playerid, 1);
+CallRemoteFunction("VoxFS_SetFreq", "if", playerid, 911.0);
+CallRemoteFunction("VoxFS_Call", "iii", callerid, targetid, 1);
+CallRemoteFunction("VoxFS_Hangup", "i", playerid);
+CallRemoteFunction("VoxFS_Mute", "ii", playerid, 1);
+CallRemoteFunction("VoxFS_SetAdmin", "ii", playerid, 1);
+```
+
+---
+
+## Simplified API Reference
+
+### Local Proximity & Voice Modes
+```pawn
+bool:Vox_SetLocal(playerid, bool:enable);
+bool:Vox_HasLocal(playerid);
+bool:Vox_SetRange(playerid, Float:range, VOX_MODE:mode = VOX_MODE_CUSTOM);
+Float:Vox_GetRange(playerid);
+bool:Vox_SetMode(playerid, VOX_MODE:mode);                   // WHISPER / NORMAL / SHOUT / MEGAPHONE
+VOX_MODE:Vox_GetMode(playerid);
+VOX_MODE:Vox_CycleMode(playerid, bool:includeMegaphone = false);
+Vox_GetModeName(VOX_MODE:mode, output[], size = sizeof(output));
+bool:Vox_SetDefaultRange(Float:range);
+Float:Vox_GetDefaultRange();
+bool:Vox_MuteLocal(playerid, bool:mute);
+bool:Vox_IsLocalMuted(playerid);
+bool:Vox_IsTalking(playerid);
+```
+
+### Radio / Handy Talky (HT)
+```pawn
+bool:Vox_SetRadio(playerid, bool:enable);
+bool:Vox_HasRadio(playerid);
+bool:Vox_SetFreq(playerid, Float:freq);
+Float:Vox_GetFreq(playerid);
+bool:Vox_RadioTalk(playerid, bool:talking);
+bool:Vox_IsRadioTalking(playerid);
+bool:Vox_LockFreq(Float:freq, bool:locked);
+bool:Vox_IsFreqLocked(Float:freq);
+Vox_CountFreq(Float:freq);
+bool:Vox_SetRadioEffect(bool:enabled);                       // Walkie-talkie EQ filter
+bool:Vox_HasRadioEffect();
+```
+
+### Phone Calls (1-on-1)
+```pawn
+bool:Vox_Call(callerid, targetid, bool:keepLocal = true);
+bool:Vox_Hangup(playerid);
+bool:Vox_InCall(playerid);
+Vox_GetPartner(playerid);
+bool:Vox_MuteCall(playerid, bool:mute);
+bool:Vox_IsCallMuted(playerid);
+```
+
+### Admin Broadcast, Global Mute, Keys & Client Info
+```pawn
+bool:Vox_SetAdmin(playerid, bool:enable);
+bool:Vox_IsAdmin(playerid);
+bool:Vox_AdminTalk(playerid, bool:talking);
+bool:Vox_IsAdminTalking(playerid);
+bool:Vox_DeafenAdmin(playerid, bool:deafen);
+bool:Vox_IsAdminDeafened(playerid);
+
+bool:Vox_Mute(playerid, bool:mute);                          // Server-wide mute (SvMutePlayerEnable)
+bool:Vox_IsMuted(playerid);
+bool:Vox_HasMic(playerid);
+Vox_GetVersion(playerid);
+bool:Vox_SetKey(VOX_KEY:type, key);                          // VOX_KEY_LOCAL / VOX_KEY_RADIO / VOX_KEY_ADMIN
+Vox_GetKey(VOX_KEY:type);
+```
+
+### Simplified Callbacks
+```pawn
+forward OnVoxTalk(playerid, bool:talking);
+forward OnVoxRange(playerid, Float:range, VOX_MODE:mode);
+forward OnVoxFreq(playerid, Float:oldFreq, Float:newFreq);
+forward OnVoxRadio(playerid, Float:freq, bool:talking);
+forward OnVoxCallStart(callerid, targetid);
+forward OnVoxCallEnd(playerid, partnerid);
+forward OnVoxAdmin(playerid, bool:talking);
+```
+
+---
+
+## Compile-Time Configuration
+
+Define any of these macros **before** `#include <omp_vox>`:
 
 | Macro | Default | Description |
-|---|---|---|
-| `VOX_DEFAULT_LOCAL_DISTANCE` | `15.0` | Default proximity hearing radius in units |
-| `VOX_DEFAULT_LOCAL_KEY` | `0x42` | Default push-to-talk key for local chat (`B` key) |
-| `VOX_DEFAULT_HT_KEY` | `0x5A` | Default push-to-talk key for HT radio (`Z` key) |
-| `VOX_MAX_HT_CHANNELS` | `128` | Maximum concurrent active radio frequency channels |
-| `VOX_HT_FREQ_MULTIPLIER` | `10` | Frequency integer hashing multiplier (1 decimal place) |
-| `VOX_DISABLE_CALLBACKS` | *(undefined)* | Define to disable custom `OnVox*` callback dispatches |
-| `VOX_DISABLE_AUTOCLEANUP` | *(undefined)* | Define to disable automatic `OnPlayerConnect` / `OnPlayerDisconnect` hooks |
-| `VOX_DISABLE_KEYHOOKS` | *(undefined)* | Define to disable automatic push-to-talk key event hooks |
+|---|---:|---|
+| `VOX_RANGE_WHISPER` | `4.0` | Whisper voice range (meters) |
+| `VOX_RANGE_NORMAL` | `15.0` | Normal voice range (meters) |
+| `VOX_RANGE_SHOUT` | `35.0` | Shout voice range (meters) |
+| `VOX_RANGE_MEGAPHONE` | `65.0` | Megaphone voice range (meters) |
+| `VOX_DEFAULT_LOCAL_KEY` | `0x42` (`B`) | Local proximity Push-To-Talk key |
+| `VOX_DEFAULT_RADIO_KEY` | `0x5A` (`Z`) | Radio / HT Push-To-Talk key |
+| `VOX_DEFAULT_ADMIN_KEY` | `0x4E` (`N`) | Admin broadcast Push-To-Talk key |
+| `VOX_MAX_CHANNELS` | `128` | Max simultaneous radio frequency channels |
+| `VOX_FREQ_MULTIPLIER` | `10` | Frequency precision (`10` = 0.1 MHz steps) |
+| `VOX_DISABLE_CALLBACKS` | *(undefined)* | Define to skip firing `OnVox*` callbacks |
+| `VOX_DISABLE_AUTOCLEANUP` | *(undefined)* | Define to disable automatic ALS connect/disconnect/exit hooks |
+| `VOX_DISABLE_KEYHOOKS` | *(undefined)* | Define to manage `OnPlayerActivationKeyPress/Release` yourself |
+| `VOX_NO_COMPAT` | *(undefined)* | Define to strip v1.0 backwards-compatibility macro aliases |
 
 ---
 
-## Quick Start Example
+## v1.0 -> v2.0 Migration Map
 
-```pawn
-#include <open.mp>
-#include <sampvoice>
-#include <omp_vox>
+All v1.0 function names still compile out-of-the-box via compatibility aliases unless `VOX_NO_COMPAT` is defined.
 
-public OnPlayerSpawn(playerid)
-{
-    // Enable proximity voice with 15.0m range
-    Vox_SetLocalVoiceEnabled(playerid, true);
-    Vox_SetLocalVoiceDistance(playerid, 15.0);
-
-    // Equip Handy Talky tuned to 104.5 MHz
-    Vox_SetHTFrequency(playerid, 104.5);
-    Vox_SetHTEnabled(playerid, true);
-    return 1;
-}
-
-// Trigger animations or UI indicators when talking
-public OnVoxPlayerLocalTalkStart(playerid)
-{
-    ApplyAnimation(playerid, "PED", "IDLE_CHAT", 4.1, 1, 1, 1, 1, 1, 1);
-    return 1;
-}
-
-public OnVoxPlayerLocalTalkStop(playerid)
-{
-    ClearAnimations(playerid);
-    return 1;
-}
-
-// Start phone call via roleplay command
-public OnPlayerCommandText(playerid, cmdtext[])
-{
-    if (!strcmp(cmdtext, "/call", true, 5))
-    {
-        new targetid = strval(cmdtext[6]);
-        Vox_StartPhoneCall(playerid, targetid, true);
-        SendClientMessage(playerid, 0x00FF00AA, "Call connected.");
-        return 1;
-    }
-    if (!strcmp(cmdtext, "/hangup", true))
-    {
-        Vox_EndPhoneCall(playerid);
-        SendClientMessage(playerid, 0xFF0000AA, "Call ended.");
-        return 1;
-    }
-    return 0;
-}
-```
-
----
-
-## API Reference
-
-### Local Voice
-| Function | Return | Description |
-|---|---|---|
-| `Vox_SetLocalVoiceEnabled(playerid, bool:toggle)` | `bool` | Enables or disables player's proximity voice stream |
-| `Vox_IsLocalVoiceEnabled(playerid)` | `bool` | Checks if player's local voice is enabled |
-| `Vox_SetLocalVoiceDistance(playerid, Float:distance)` | `bool` | Updates player's local voice hearing range |
-| `Float:Vox_GetLocalVoiceDistance(playerid)` | `Float` | Returns current hearing distance of player |
-| `Vox_SetDefaultLocalDistance(Float:distance)` | `bool` | Updates global default local distance |
-| `Float:Vox_GetDefaultLocalDistance()` | `Float` | Returns global default local distance |
-| `Vox_MutePlayerLocal(playerid, bool:mute)` | `bool` | Mutes or unmutes player from speaking locally |
-| `Vox_IsPlayerLocalMuted(playerid)` | `bool` | Checks if player is muted locally |
-| `Vox_IsPlayerLocalTalking(playerid)` | `bool` | Checks if player is currently holding local push-to-talk |
-| `Vox_SetLocalKey(key)` | `bool` | Updates the push-to-talk key ID for local voice |
-| `Vox_GetLocalKey()` | `int` | Returns current push-to-talk key ID for local voice |
-
-### Handy Talky (Radio)
-| Function | Return | Description |
-|---|---|---|
-| `Vox_SetHTEnabled(playerid, bool:toggle)` | `bool` | Enables or disables HT radio device |
-| `Vox_IsHTEnabled(playerid)` | `bool` | Checks if HT radio is active |
-| `Vox_SetHTFrequency(playerid, Float:frequency)` | `bool` | Sets player's active HT frequency (e.g. `104.5`) |
-| `Float:Vox_GetHTFrequency(playerid)` | `Float` | Returns current active frequency |
-| `Vox_SetHTTransmitting(playerid, bool:transmitting)` | `bool` | Starts or stops audio transmission on frequency |
-| `Vox_IsHTTransmitting(playerid)` | `bool` | Checks if player is transmitting on radio |
-| `Vox_LockHTFrequency(Float:frequency, bool:locked)` | `bool` | Locks channel to prevent garbage collection |
-| `Vox_IsHTFrequencyLocked(Float:frequency)` | `bool` | Checks if frequency channel is locked |
-| `Vox_GetHTFrequencyListeners(Float:frequency)` | `int` | Returns count of active listeners tuned to frequency |
-| `Vox_SetHTKey(key)` | `bool` | Updates push-to-talk key ID for HT radio |
-| `Vox_GetHTKey()` | `int` | Returns current push-to-talk key ID for HT radio |
-
-### Phone Call (1-on-1)
-| Function | Return | Description |
-|---|---|---|
-| `Vox_StartPhoneCall(callerid, targetid, bool:keepLocalVoice = true)` | `bool` | Establishes private voice call between two players |
-| `Vox_EndPhoneCall(playerid)` | `bool` | Terminates active call for player and partner |
-| `Vox_IsInPhoneCall(playerid)` | `bool` | Checks if player is currently in a call |
-| `Vox_GetPhoneCallPartner(playerid)` | `int` | Returns partner player ID or `INVALID_PLAYER_ID` |
-| `Vox_SetPhoneCallMuted(playerid, bool:mute)` | `bool` | Mutes or unmutes player's microphone in call |
-| `Vox_IsPhoneCallMuted(playerid)` | `bool` | Checks if player's phone transmission is muted |
-
-### Global Admin Voice
-| Function | Return | Description |
-|---|---|---|
-| `Vox_SetAdminVoiceEnabled(playerid, bool:toggle)` | `bool` | Grants or revokes admin broadcast permissions |
-| `Vox_IsAdminVoiceEnabled(playerid)` | `bool` | Checks if player has admin voice enabled |
-| `Vox_SetAdminVoiceMode(playerid, bool:broadcastActive)` | `bool` | Starts or stops global voice transmission |
-| `Vox_IsAdminVoiceBroadcasting(playerid)` | `bool` | Checks if player is currently broadcasting |
-| `Vox_MutePlayerGlobal(playerid, bool:mute)` | `bool` | Mutes or unmutes player from hearing global broadcasts |
-| `Vox_IsPlayerGlobalMuted(playerid)` | `bool` | Checks if player is muted from global broadcasts |
-
----
-
-## Callbacks
-
-| Callback | Description |
+| v1.0 Function | v2.0 Function |
 |---|---|
-| `OnVoxPlayerLocalTalkStart(playerid)` | Called when player presses local push-to-talk key |
-| `OnVoxPlayerLocalTalkStop(playerid)` | Called when player releases local push-to-talk key |
-| `OnVoxLocalDistanceChanged(playerid, Float:oldDistance, Float:newDistance)` | Called when player's local voice distance changes |
-| `OnVoxHTFrequencyChanged(playerid, Float:oldFreq, Float:newFreq)` | Called when player tunes to a different frequency |
-| `OnVoxHTTransmitStart(playerid, Float:frequency)` | Called when player starts radio transmission |
-| `OnVoxHTTransmitStop(playerid, Float:frequency)` | Called when player stops radio transmission |
-| `OnVoxPhoneCallStarted(callerid, targetid)` | Called when phone call connects |
-| `OnVoxPhoneCallEnded(playerid, partnerid)` | Called when phone call disconnects |
-| `OnVoxAdminVoiceStart(playerid)` | Called when admin begins broadcasting |
-| `OnVoxAdminVoiceStop(playerid)` | Called when admin ends broadcasting |
+| `Vox_SetLocalVoiceEnabled` / `Vox_IsLocalVoiceEnabled` | `Vox_SetLocal` / `Vox_HasLocal` |
+| `Vox_SetLocalVoiceDistance` / `Vox_GetLocalVoiceDistance` | `Vox_SetRange` / `Vox_GetRange` |
+| `Vox_MutePlayerLocal` / `Vox_IsPlayerLocalMuted` | `Vox_MuteLocal` / `Vox_IsLocalMuted` |
+| `Vox_IsPlayerLocalTalking` | `Vox_IsTalking` |
+| `Vox_SetHTEnabled` / `Vox_IsHTEnabled` | `Vox_SetRadio` / `Vox_HasRadio` |
+| `Vox_SetHTFrequency` / `Vox_GetHTFrequency` | `Vox_SetFreq` / `Vox_GetFreq` |
+| `Vox_SetHTTransmitting` / `Vox_IsHTTransmitting` | `Vox_RadioTalk` / `Vox_IsRadioTalking` |
+| `Vox_LockHTFrequency` / `Vox_IsHTFrequencyLocked` | `Vox_LockFreq` / `Vox_IsFreqLocked` |
+| `Vox_GetHTFrequencyListeners` | `Vox_CountFreq` |
+| `Vox_StartPhoneCall` / `Vox_EndPhoneCall` | `Vox_Call` / `Vox_Hangup` |
+| `Vox_IsInPhoneCall` / `Vox_GetPhoneCallPartner` | `Vox_InCall` / `Vox_GetPartner` |
+| `Vox_SetPhoneCallMuted` / `Vox_IsPhoneCallMuted` | `Vox_MuteCall` / `Vox_IsCallMuted` |
+| `Vox_SetAdminVoiceEnabled` / `Vox_IsAdminVoiceEnabled` | `Vox_SetAdmin` / `Vox_IsAdmin` |
+| `Vox_SetAdminVoiceMode` / `Vox_IsAdminVoiceBroadcasting` | `Vox_AdminTalk` / `Vox_IsAdminTalking` |
+| `Vox_MutePlayerGlobal` / `Vox_IsPlayerGlobalMuted` | `Vox_DeafenAdmin` / `Vox_IsAdminDeafened` |
+
+---
+
+## Repository Structure
+
+```text
+omp-vox/
+├── include/
+│   └── omp_vox.inc              # Core voice wrapper include (v2.0.0)
+├── filterscripts/
+│   └── omp_vox_fs.pwn           # Standalone drop-in filterscript + commands & remote bridges
+├── examples/
+│   └── gamemode_example.pwn     # Complete server-side gamemode integration demo
+├── test.pwn                     # Self-check & v1.0 compatibility verification suite
+├── pawn.json                    # sampctl package manifest
+├── LICENSE                      # MIT License
+└── README.md
+```
 
 ---
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+[MIT](LICENSE) — Maintained by [RaihanPrnwd](https://github.com/RaihanPrnwd).

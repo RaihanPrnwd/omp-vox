@@ -1,1067 +1,1404 @@
 #if defined _omp_vox_included
-    #endinput
+	#endinput
 #endif
 #define _omp_vox_included
 
+/**
+ * ============================================================================
+ * omp_vox v2.0.0 - Clean, Optimized Roleplay Voice Wrapper for open.mp & SA:MP
+ * Built on SampVoice (Sv* natives)
+ *
+ * Maintainer: RaihanPrnwd
+ * Repository: https://github.com/RaihanPrnwd/omp-vox
+ * License: MIT
+ *
+ * Highlights (v2.0.0):
+ *   - Short, intuitive function & callback names (Vox_* & OnVox*)
+ *   - Zero O(MAX_PLAYERS) loops: native C++ SLStream proximity + GStream calls
+ *   - Built-in voice modes (Whisper / Normal / Shout / Megaphone) + CycleMode
+ *   - Radio (HT) channels with optional walkie-talkie EQ audio filter
+ *   - Admin push-to-talk key, global server mute, mic/version helpers
+ *   - Leak-free stream & effect cleanup on exit + optional v1.0 compat aliases
+ * ============================================================================
+ */
+
 #tryinclude <sampvoice>
 #if !defined _sampvoice_included
-    #error "<omp_vox> requires <sampvoice> to be included first. Please install and include sampvoice."
+	#error "[omp_vox] Please include <sampvoice> before <omp_vox>."
 #endif
 
-// =============================================================================
-// Constants & Configuration Defaults
-// =============================================================================
+// ----------------------------------------------------------------------------
+// Configuration Defaults (override before #include <omp_vox>)
+// ----------------------------------------------------------------------------
+
+#if !defined VOX_VERSION
+	#define VOX_VERSION                         "2.0.0"
+#endif
+
+#if !defined VOX_RANGE_WHISPER
+	#define VOX_RANGE_WHISPER                   (4.0)
+#endif
+
+#if !defined VOX_RANGE_NORMAL
+	#define VOX_RANGE_NORMAL                    (15.0)
+#endif
+
+#if !defined VOX_RANGE_SHOUT
+	#define VOX_RANGE_SHOUT                     (35.0)
+#endif
+
+#if !defined VOX_RANGE_MEGAPHONE
+	#define VOX_RANGE_MEGAPHONE                 (65.0)
+#endif
 
 #if !defined VOX_DEFAULT_LOCAL_DISTANCE
-    #define VOX_DEFAULT_LOCAL_DISTANCE          (15.0)
+	#define VOX_DEFAULT_LOCAL_DISTANCE          VOX_RANGE_NORMAL
 #endif
 
 #if !defined VOX_DEFAULT_LOCAL_KEY
-    #define VOX_DEFAULT_LOCAL_KEY               (0x42) // 'B' key
+	#define VOX_DEFAULT_LOCAL_KEY               (0x42) // 'B'
 #endif
 
-#if !defined VOX_DEFAULT_HT_KEY
-    #define VOX_DEFAULT_HT_KEY                  (0x5A) // 'Z' key
+#if !defined VOX_DEFAULT_RADIO_KEY
+	#define VOX_DEFAULT_RADIO_KEY               (0x5A) // 'Z'
 #endif
 
-#if !defined VOX_MAX_HT_CHANNELS
-    #define VOX_MAX_HT_CHANNELS                 (128)
+#if !defined VOX_DEFAULT_ADMIN_KEY
+	#define VOX_DEFAULT_ADMIN_KEY               (0x4E) // 'N'
 #endif
 
-#if !defined VOX_HT_FREQ_MULTIPLIER
-    #define VOX_HT_FREQ_MULTIPLIER              (10)
+#if !defined VOX_MAX_CHANNELS
+	#define VOX_MAX_CHANNELS                    (128)
 #endif
 
-#if !defined VOX_PHONE_STREAM_DISTANCE
-    #define VOX_PHONE_STREAM_DISTANCE           (100000.0)
-#endif
-
-#if !defined VOX_LOCAL_STREAM_MAXPLAYERS
-    #define VOX_LOCAL_STREAM_MAXPLAYERS         (SV_NULL)
+#if !defined VOX_FREQ_MULTIPLIER
+	#define VOX_FREQ_MULTIPLIER                 (10)
 #endif
 
 #if !defined VOX_COLOR_LOCAL
-    #define VOX_COLOR_LOCAL                     (0x00FF00AA)
+	#define VOX_COLOR_LOCAL                     (0x00FF00AA)
 #endif
 
-#if !defined VOX_COLOR_HT
-    #define VOX_COLOR_HT                        (0xFF9900AA)
+#if !defined VOX_COLOR_RADIO
+	#define VOX_COLOR_RADIO                     (0xFF9900AA)
 #endif
 
 #if !defined VOX_COLOR_PHONE
-    #define VOX_COLOR_PHONE                     (0x0099FFAA)
+	#define VOX_COLOR_PHONE                     (0x0099FFAA)
 #endif
 
 #if !defined VOX_COLOR_ADMIN
-    #define VOX_COLOR_ADMIN                     (0xFF0000AA)
+	#define VOX_COLOR_ADMIN                     (0xFF0000AA)
 #endif
 
-// Global internal stream tags
-static stock SV_DLSTREAM:g_VoxLocalStream[MAX_PLAYERS] = { SV_NULL, ... };
-static stock Float:g_VoxLocalDistance[MAX_PLAYERS] = { VOX_DEFAULT_LOCAL_DISTANCE, ... };
-static stock bool:g_VoxLocalEnabled[MAX_PLAYERS] = { false, ... };
-static stock bool:g_VoxLocalMuted[MAX_PLAYERS] = { false, ... };
-static stock bool:g_VoxLocalTalking[MAX_PLAYERS] = { false, ... };
+// ----------------------------------------------------------------------------
+// Enumerations
+// ----------------------------------------------------------------------------
 
-static stock Float:g_VoxDefaultLocalDistance = VOX_DEFAULT_LOCAL_DISTANCE;
-static stock g_VoxLocalKey = VOX_DEFAULT_LOCAL_KEY;
-static stock g_VoxHTKey = VOX_DEFAULT_HT_KEY;
-
-// Handy Talky state
-enum E_VOX_HT_CHANNEL
+enum VOX_MODE
 {
-    bool:e_VoxHTUsed,
-    e_VoxHTFreqKey,
-    SV_GSTREAM:e_VoxHTStream,
-    bool:e_VoxHTLocked,
-    e_VoxHTListeners
-}
-static stock g_VoxHTChannels[VOX_MAX_HT_CHANNELS][E_VOX_HT_CHANNEL];
+	VOX_MODE_WHISPER = 0,
+	VOX_MODE_NORMAL,
+	VOX_MODE_SHOUT,
+	VOX_MODE_MEGAPHONE,
+	VOX_MODE_CUSTOM
+};
 
-static stock bool:g_VoxHTEnabled[MAX_PLAYERS] = { false, ... };
-static stock g_VoxHTPlayerFreqKey[MAX_PLAYERS] = { 0, ... };
-static stock bool:g_VoxHTTransmitting[MAX_PLAYERS] = { false, ... };
+enum VOX_KEY
+{
+	VOX_KEY_LOCAL = 0,
+	VOX_KEY_RADIO,
+	VOX_KEY_ADMIN
+};
 
-// Phone Call state
-static stock g_VoxPhonePartner[MAX_PLAYERS] = { INVALID_PLAYER_ID, ... };
-static stock SV_DLSTREAM:g_VoxPhoneStream[MAX_PLAYERS] = { SV_NULL, ... };
-static stock bool:g_VoxPhoneKeepLocal[MAX_PLAYERS] = { true, ... };
-static stock bool:g_VoxPhoneMuted[MAX_PLAYERS] = { false, ... };
-
-// Admin Voice state
-static stock SV_GSTREAM:g_VoxAdminStream = SV_NULL;
-static stock bool:g_VoxAdminEnabled[MAX_PLAYERS] = { false, ... };
-static stock bool:g_VoxAdminBroadcasting[MAX_PLAYERS] = { false, ... };
-static stock bool:g_VoxGlobalMuted[MAX_PLAYERS] = { false, ... };
-
-// =============================================================================
-// Forward Declarations (Avoid warning 208)
-// =============================================================================
-
-forward bool:Vox_SetHTTransmitting(playerid, bool:transmitting);
-forward bool:Vox_EndPhoneCall(playerid);
-forward bool:Vox_SetAdminVoiceMode(playerid, bool:broadcastActive);
-
-// =============================================================================
-// Roleplay Callback Forwards
-// =============================================================================
+// ----------------------------------------------------------------------------
+// Simplified Callbacks (define any of these in your gamemode/filterscript)
+// ----------------------------------------------------------------------------
 
 #if !defined VOX_DISABLE_CALLBACKS
-    forward OnVoxPlayerLocalTalkStart(playerid);
-    forward OnVoxPlayerLocalTalkStop(playerid);
-    forward OnVoxLocalDistanceChanged(playerid, Float:oldDistance, Float:newDistance);
-    forward OnVoxHTFrequencyChanged(playerid, Float:oldFreq, Float:newFreq);
-    forward OnVoxHTTransmitStart(playerid, Float:frequency);
-    forward OnVoxHTTransmitStop(playerid, Float:frequency);
-    forward OnVoxPhoneCallStarted(callerid, targetid);
-    forward OnVoxPhoneCallEnded(playerid, partnerid);
-    forward OnVoxAdminVoiceStart(playerid);
-    forward OnVoxAdminVoiceStop(playerid);
+	forward OnVoxTalk(playerid, bool:talking);
+	forward OnVoxRange(playerid, Float:range, VOX_MODE:mode);
+	forward OnVoxFreq(playerid, Float:oldFreq, Float:newFreq);
+	forward OnVoxRadio(playerid, Float:freq, bool:talking);
+	forward OnVoxCallStart(callerid, targetid);
+	forward OnVoxCallEnd(playerid, partnerid);
+	forward OnVoxAdmin(playerid, bool:talking);
 #endif
 
-// =============================================================================
-// Helper Internal Utilities
-// =============================================================================
+// Forward declarations for internal cross-calls
+forward bool:Vox_RadioTalk(playerid, bool:talking);
+forward bool:Vox_Hangup(playerid);
+forward bool:Vox_AdminTalk(playerid, bool:talking);
 
-static stock Vox_EncodeFrequency(Float:frequency)
+// ----------------------------------------------------------------------------
+// Packed Internal State (cache-friendly single struct per player)
+// ----------------------------------------------------------------------------
+
+enum E_VOX_PLAYER
 {
-    if (frequency <= 0.0) return 0;
-    return floatround(frequency * float(VOX_HT_FREQ_MULTIPLIER), floatround_round);
+	SV_SLSTREAM:eVoxLocalStream,
+	Float:eVoxRange,
+	VOX_MODE:eVoxMode,
+	bool:eVoxLocal,
+	bool:eVoxLocalMuted,
+	bool:eVoxTalking,
+	bool:eVoxMuted,
+
+	bool:eVoxRadio,
+	eVoxFreqKey,
+	bool:eVoxRadioTalking,
+
+	eVoxPartner,
+	SV_GSTREAM:eVoxCallStream,
+	bool:eVoxCallKeepLocal,
+	bool:eVoxCallMuted,
+
+	bool:eVoxAdmin,
+	bool:eVoxAdminTalking,
+	bool:eVoxAdminDeafened
+};
+
+enum E_VOX_CHANNEL
+{
+	bool:eChanUsed,
+	eChanFreqKey,
+	SV_GSTREAM:eChanStream,
+	bool:eChanLocked,
+	eChanListeners
+};
+
+static stock s_Vox[MAX_PLAYERS][E_VOX_PLAYER];
+static stock s_VoxChan[VOX_MAX_CHANNELS][E_VOX_CHANNEL];
+
+static stock Float:s_VoxDefaultRange = VOX_DEFAULT_LOCAL_DISTANCE;
+static stock s_VoxKeys[3] = { VOX_DEFAULT_LOCAL_KEY, VOX_DEFAULT_RADIO_KEY, VOX_DEFAULT_ADMIN_KEY };
+static stock SV_GSTREAM:s_VoxAdminStream = SV_NULL;
+static stock SV_EFFECT:s_VoxRadioEffect = SV_NULL;
+static stock bool:s_VoxRadioEffectOn = false;
+
+static const s_VoxModeName[5][12] =
+{
+	"Whisper",
+	"Normal",
+	"Shout",
+	"Megaphone",
+	"Custom"
+};
+
+// ----------------------------------------------------------------------------
+// Internal Helpers
+// ----------------------------------------------------------------------------
+
+static stock bool:Vox_IsValidPlayer(playerid)
+{
+	return (playerid >= 0 && playerid < MAX_PLAYERS && IsPlayerConnected(playerid));
 }
 
-static stock Float:Vox_DecodeFrequency(freqKey)
+static stock bool:Vox_NeedsRecord(playerid)
 {
-    if (freqKey <= 0) return 0.0;
-    return float(freqKey) / float(VOX_HT_FREQ_MULTIPLIER);
+	return (s_Vox[playerid][eVoxTalking] ||
+	        s_Vox[playerid][eVoxRadioTalking] ||
+	        s_Vox[playerid][eVoxAdminTalking] ||
+	        s_Vox[playerid][eVoxPartner] != INVALID_PLAYER_ID);
 }
 
-static stock Vox_FindHTChannel(freqKey)
+static stock Vox_SyncRecord(playerid)
 {
-    if (freqKey <= 0) return -1;
-    for (new i = 0; i < VOX_MAX_HT_CHANNELS; i++)
-    {
-        if (g_VoxHTChannels[i][e_VoxHTUsed] && g_VoxHTChannels[i][e_VoxHTFreqKey] == freqKey)
-        {
-            return i;
-        }
-    }
-    return -1;
+	if (!Vox_NeedsRecord(playerid))
+	{
+		SvStopRecord(playerid);
+	}
 }
 
-static stock Vox_GetOrCreateHTChannel(freqKey)
+static stock Vox_EncodeFreq(Float:freq)
 {
-    if (freqKey <= 0) return -1;
-    new slot = Vox_FindHTChannel(freqKey);
-    if (slot != -1) return slot;
-
-    // Find free channel slot
-    for (new i = 0; i < VOX_MAX_HT_CHANNELS; i++)
-    {
-        if (!g_VoxHTChannels[i][e_VoxHTUsed])
-        {
-            new streamName[16];
-            format(streamName, sizeof(streamName), "VoxHT_%d", freqKey);
-
-            g_VoxHTChannels[i][e_VoxHTUsed] = true;
-            g_VoxHTChannels[i][e_VoxHTFreqKey] = freqKey;
-            g_VoxHTChannels[i][e_VoxHTLocked] = false;
-            g_VoxHTChannels[i][e_VoxHTListeners] = 0;
-            g_VoxHTChannels[i][e_VoxHTStream] = SvCreateGStream(VOX_COLOR_HT, streamName);
-            return i;
-        }
-    }
-    return -1;
+	if (freq <= 0.0) return 0;
+	return floatround(freq * float(VOX_FREQ_MULTIPLIER), floatround_round);
 }
 
-static stock Vox_CleanupHTChannelIfEmpty(slot)
+static stock Float:Vox_DecodeFreq(freqKey)
 {
-    if (slot < 0 || slot >= VOX_MAX_HT_CHANNELS) return;
-    if (!g_VoxHTChannels[slot][e_VoxHTUsed]) return;
+	if (freqKey <= 0) return 0.0;
+	return float(freqKey) / float(VOX_FREQ_MULTIPLIER);
+}
 
-    if (g_VoxHTChannels[slot][e_VoxHTListeners] <= 0 && !g_VoxHTChannels[slot][e_VoxHTLocked])
-    {
-        if (g_VoxHTChannels[slot][e_VoxHTStream] != SV_NULL)
-        {
-            SvDeleteStream(g_VoxHTChannels[slot][e_VoxHTStream]);
-            g_VoxHTChannels[slot][e_VoxHTStream] = SV_NULL;
-        }
-        g_VoxHTChannels[slot][e_VoxHTUsed] = false;
-        g_VoxHTChannels[slot][e_VoxHTFreqKey] = 0;
-        g_VoxHTChannels[slot][e_VoxHTLocked] = false;
-        g_VoxHTChannels[slot][e_VoxHTListeners] = 0;
-    }
+static stock Float:Vox_ModeToRange(VOX_MODE:mode)
+{
+	switch (mode)
+	{
+		case VOX_MODE_WHISPER:   return VOX_RANGE_WHISPER;
+		case VOX_MODE_NORMAL:    return s_VoxDefaultRange;
+		case VOX_MODE_SHOUT:     return VOX_RANGE_SHOUT;
+		case VOX_MODE_MEGAPHONE: return VOX_RANGE_MEGAPHONE;
+		default:                 return s_VoxDefaultRange;
+	}
+}
+
+static stock Vox_FindChan(freqKey)
+{
+	if (freqKey <= 0) return -1;
+	for (new i = 0; i < VOX_MAX_CHANNELS; i++)
+	{
+		if (s_VoxChan[i][eChanUsed] && s_VoxChan[i][eChanFreqKey] == freqKey)
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+static stock Vox_EnsureRadioEffect()
+{
+	if (s_VoxRadioEffectOn && s_VoxRadioEffect == SV_NULL)
+	{
+		// Classic walkie-talkie bandpass EQ boost around 1.8 kHz
+		s_VoxRadioEffect = SvEffectCreateParameq(1, 1800.0, 12.0, 6.0);
+	}
+}
+
+static stock Vox_GetOrCreateChan(freqKey)
+{
+	if (freqKey <= 0) return -1;
+	new slot = Vox_FindChan(freqKey);
+	if (slot != -1) return slot;
+
+	for (new i = 0; i < VOX_MAX_CHANNELS; i++)
+	{
+		if (!s_VoxChan[i][eChanUsed])
+		{
+			new label[16];
+			format(label, sizeof(label), "Radio_%d", freqKey);
+
+			s_VoxChan[i][eChanUsed] = true;
+			s_VoxChan[i][eChanFreqKey] = freqKey;
+			s_VoxChan[i][eChanLocked] = false;
+			s_VoxChan[i][eChanListeners] = 0;
+			s_VoxChan[i][eChanStream] = SvCreateGStream(VOX_COLOR_RADIO, label);
+
+			if (s_VoxRadioEffectOn && s_VoxChan[i][eChanStream] != SV_NULL)
+			{
+				Vox_EnsureRadioEffect();
+				if (s_VoxRadioEffect != SV_NULL)
+				{
+					SvEffectAttachStream(s_VoxRadioEffect, s_VoxChan[i][eChanStream]);
+				}
+			}
+			return i;
+		}
+	}
+	return -1;
+}
+
+static stock Vox_PruneChan(slot)
+{
+	if (slot < 0 || slot >= VOX_MAX_CHANNELS || !s_VoxChan[slot][eChanUsed])
+	{
+		return;
+	}
+	if (s_VoxChan[slot][eChanListeners] <= 0 && !s_VoxChan[slot][eChanLocked])
+	{
+		if (s_VoxChan[slot][eChanStream] != SV_NULL)
+		{
+			if (s_VoxRadioEffect != SV_NULL)
+			{
+				SvEffectDetachStream(s_VoxRadioEffect, s_VoxChan[slot][eChanStream]);
+			}
+			SvDeleteStream(s_VoxChan[slot][eChanStream]);
+			s_VoxChan[slot][eChanStream] = SV_NULL;
+		}
+		s_VoxChan[slot][eChanUsed] = false;
+		s_VoxChan[slot][eChanFreqKey] = 0;
+		s_VoxChan[slot][eChanLocked] = false;
+		s_VoxChan[slot][eChanListeners] = 0;
+	}
 }
 
 static stock Vox_EnsureAdminStream()
 {
-    if (g_VoxAdminStream == SV_NULL)
-    {
-        new streamName[16];
-        format(streamName, sizeof(streamName), "VoxAdmin");
-        g_VoxAdminStream = SvCreateGStream(VOX_COLOR_ADMIN, streamName);
-    }
-    return 1;
+	if (s_VoxAdminStream == SV_NULL)
+	{
+		new label[8] = "Admin";
+		s_VoxAdminStream = SvCreateGStream(VOX_COLOR_ADMIN, label);
+	}
 }
 
-// =============================================================================
-// Local Proximity Voice API
-// =============================================================================
-
-stock bool:Vox_SetLocalVoiceEnabled(playerid, bool:toggle)
+static stock Vox_StopLocalTalk(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
+	if (!s_Vox[playerid][eVoxTalking]) return;
 
-    if (toggle)
-    {
-        if (g_VoxLocalStream[playerid] == SV_NULL)
-        {
-            new Float:dist = (g_VoxLocalDistance[playerid] > 0.0) ? g_VoxLocalDistance[playerid] : g_VoxDefaultLocalDistance;
-            new streamName[16];
-            format(streamName, sizeof(streamName), "VoxLocal_%d", playerid);
-            g_VoxLocalStream[playerid] = SvCreateDLStreamAtPlayer(dist, VOX_LOCAL_STREAM_MAXPLAYERS, playerid, VOX_COLOR_LOCAL, streamName);
-        }
-        g_VoxLocalEnabled[playerid] = true;
-        if (!g_VoxLocalMuted[playerid])
-        {
-            SvAddKey(playerid, g_VoxLocalKey);
-        }
-    }
-    else
-    {
-        g_VoxLocalEnabled[playerid] = false;
-        SvRemoveKey(playerid, g_VoxLocalKey);
-        if (g_VoxLocalTalking[playerid])
-        {
-            if (g_VoxLocalStream[playerid] != SV_NULL)
-            {
-                SvDetachSpeakerFromStream(g_VoxLocalStream[playerid], playerid);
-            }
-            SvStopRecord(playerid);
-            g_VoxLocalTalking[playerid] = false;
-            #if !defined VOX_DISABLE_CALLBACKS
-                CallLocalFunction("OnVoxPlayerLocalTalkStop", "i", playerid);
-            #endif
-        }
-    }
-    return true;
+	if (s_Vox[playerid][eVoxLocalStream] != SV_NULL)
+	{
+		SvDetachSpeakerFromStream(s_Vox[playerid][eVoxLocalStream], playerid);
+	}
+	s_Vox[playerid][eVoxTalking] = false;
+	Vox_SyncRecord(playerid);
+
+	#if !defined VOX_DISABLE_CALLBACKS
+		if (funcidx("OnVoxTalk") != -1)
+		{
+			CallLocalFunction("OnVoxTalk", "ii", playerid, 0);
+		}
+	#endif
 }
 
-stock bool:Vox_IsLocalVoiceEnabled(playerid)
+// ----------------------------------------------------------------------------
+// 1. Client Info, Global Mute & Key Configuration
+// ----------------------------------------------------------------------------
+
+stock bool:Vox_HasMic(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxLocalEnabled[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return bool:SvHasMicro(playerid);
 }
 
-stock bool:Vox_SetLocalVoiceDistance(playerid, Float:distance)
+stock Vox_GetVersion(playerid)
 {
-    if (!IsPlayerConnected(playerid) || distance <= 0.0) return false;
-
-    new Float:oldDistance = g_VoxLocalDistance[playerid];
-    g_VoxLocalDistance[playerid] = distance;
-
-    if (g_VoxLocalStream[playerid] != SV_NULL)
-    {
-        SvUpdateDistanceForLStream(g_VoxLocalStream[playerid], distance);
-    }
-
-    #if !defined VOX_DISABLE_CALLBACKS
-        CallLocalFunction("OnVoxLocalDistanceChanged", "iff", playerid, oldDistance, distance);
-    #endif
-    return true;
+	if (!Vox_IsValidPlayer(playerid)) return 0;
+	return _:SvGetVersion(playerid);
 }
 
-stock Float:Vox_GetLocalVoiceDistance(playerid)
+stock bool:Vox_Mute(playerid, bool:mute)
 {
-    if (!IsPlayerConnected(playerid)) return 0.0;
-    return g_VoxLocalDistance[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+
+	s_Vox[playerid][eVoxMuted] = mute;
+	if (mute)
+	{
+		SvMutePlayerEnable(playerid);
+		Vox_StopLocalTalk(playerid);
+		if (s_Vox[playerid][eVoxRadioTalking]) Vox_RadioTalk(playerid, false);
+		if (s_Vox[playerid][eVoxAdminTalking]) Vox_AdminTalk(playerid, false);
+	}
+	else
+	{
+		SvMutePlayerDisable(playerid);
+	}
+	return true;
 }
 
-stock bool:Vox_SetDefaultLocalDistance(Float:distance)
+stock bool:Vox_IsMuted(playerid)
 {
-    if (distance <= 0.0) return false;
-    g_VoxDefaultLocalDistance = distance;
-    return true;
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxMuted] || bool:SvMutePlayerStatus(playerid);
 }
 
-stock Float:Vox_GetDefaultLocalDistance()
+stock bool:Vox_SetKey(VOX_KEY:type, key)
 {
-    return g_VoxDefaultLocalDistance;
+	new idx = _:type;
+	if (idx < 0 || idx >= 3 || key <= 0) return false;
+
+	new oldKey = s_VoxKeys[idx];
+	if (oldKey == key) return true;
+	s_VoxKeys[idx] = key;
+
+	// Re-bind active connected players immediately
+	for (new i = 0; i < MAX_PLAYERS; i++)
+	{
+		if (!IsPlayerConnected(i)) continue;
+
+		if (type == VOX_KEY_LOCAL && s_Vox[i][eVoxLocal] && !s_Vox[i][eVoxLocalMuted])
+		{
+			SvRemoveKey(i, oldKey);
+			SvAddKey(i, key);
+		}
+		else if (type == VOX_KEY_RADIO && s_Vox[i][eVoxRadio])
+		{
+			SvRemoveKey(i, oldKey);
+			SvAddKey(i, key);
+		}
+		else if (type == VOX_KEY_ADMIN && s_Vox[i][eVoxAdmin])
+		{
+			SvRemoveKey(i, oldKey);
+			SvAddKey(i, key);
+		}
+	}
+	return true;
 }
 
-stock bool:Vox_MutePlayerLocal(playerid, bool:mute)
+stock Vox_GetKey(VOX_KEY:type)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-
-    g_VoxLocalMuted[playerid] = mute;
-    if (mute)
-    {
-        SvRemoveKey(playerid, g_VoxLocalKey);
-        if (g_VoxLocalTalking[playerid])
-        {
-            if (g_VoxLocalStream[playerid] != SV_NULL)
-            {
-                SvDetachSpeakerFromStream(g_VoxLocalStream[playerid], playerid);
-            }
-            SvStopRecord(playerid);
-            g_VoxLocalTalking[playerid] = false;
-            #if !defined VOX_DISABLE_CALLBACKS
-                CallLocalFunction("OnVoxPlayerLocalTalkStop", "i", playerid);
-            #endif
-        }
-    }
-    else
-    {
-        if (g_VoxLocalEnabled[playerid])
-        {
-            SvAddKey(playerid, g_VoxLocalKey);
-        }
-    }
-    return true;
+	new idx = _:type;
+	if (idx < 0 || idx >= 3) return 0;
+	return s_VoxKeys[idx];
 }
 
-stock bool:Vox_IsPlayerLocalMuted(playerid)
+// ----------------------------------------------------------------------------
+// 2. Local Proximity Voice API (Native C++ SLStream — Zero Loops!)
+// ----------------------------------------------------------------------------
+
+stock bool:Vox_SetLocal(playerid, bool:enable)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxLocalMuted[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+
+	if (enable)
+	{
+		if (s_Vox[playerid][eVoxLocalStream] == SV_NULL)
+		{
+			new Float:dist = (s_Vox[playerid][eVoxRange] > 0.0) ? s_Vox[playerid][eVoxRange] : s_VoxDefaultRange;
+			new label[16];
+			format(label, sizeof(label), "Local_%d", playerid);
+			// Static Local Stream streams automatically to all nearby players in C++
+			s_Vox[playerid][eVoxLocalStream] = SvCreateSLStreamAtPlayer(dist, playerid, VOX_COLOR_LOCAL, label);
+		}
+
+		s_Vox[playerid][eVoxLocal] = true;
+		if (!s_Vox[playerid][eVoxLocalMuted] &&
+		    (s_Vox[playerid][eVoxPartner] == INVALID_PLAYER_ID || s_Vox[playerid][eVoxCallKeepLocal]))
+		{
+			SvAddKey(playerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		}
+	}
+	else
+	{
+		s_Vox[playerid][eVoxLocal] = false;
+		SvRemoveKey(playerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		Vox_StopLocalTalk(playerid);
+	}
+	return true;
 }
 
-stock bool:Vox_IsPlayerLocalTalking(playerid)
+stock bool:Vox_HasLocal(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxLocalTalking[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxLocal];
 }
 
-// =============================================================================
-// Handy Talky (Radio) API
-// =============================================================================
-
-stock bool:Vox_SetHTKey(key)
+stock bool:Vox_SetRange(playerid, Float:range, VOX_MODE:mode = VOX_MODE_CUSTOM)
 {
-    g_VoxHTKey = key;
-    return true;
+	if (!Vox_IsValidPlayer(playerid) || range <= 0.0) return false;
+
+	s_Vox[playerid][eVoxRange] = range;
+	s_Vox[playerid][eVoxMode] = mode;
+
+	if (s_Vox[playerid][eVoxLocalStream] != SV_NULL)
+	{
+		SvUpdateDistanceForLStream(s_Vox[playerid][eVoxLocalStream], range);
+	}
+
+	#if !defined VOX_DISABLE_CALLBACKS
+		if (funcidx("OnVoxRange") != -1)
+		{
+			CallLocalFunction("OnVoxRange", "ifi", playerid, range, _:mode);
+		}
+	#endif
+	return true;
 }
 
-stock Vox_GetHTKey()
+stock Float:Vox_GetRange(playerid)
 {
-    return g_VoxHTKey;
+	if (!Vox_IsValidPlayer(playerid)) return 0.0;
+	return s_Vox[playerid][eVoxRange];
 }
 
-stock bool:Vox_SetLocalKey(key)
+stock bool:Vox_SetMode(playerid, VOX_MODE:mode)
 {
-    g_VoxLocalKey = key;
-    return true;
+	if (mode < VOX_MODE_WHISPER || mode > VOX_MODE_MEGAPHONE) return false;
+	return Vox_SetRange(playerid, Vox_ModeToRange(mode), mode);
 }
 
-stock Vox_GetLocalKey()
+stock VOX_MODE:Vox_GetMode(playerid)
 {
-    return g_VoxLocalKey;
+	if (!Vox_IsValidPlayer(playerid)) return VOX_MODE_NORMAL;
+	return s_Vox[playerid][eVoxMode];
 }
 
-stock bool:Vox_SetHTEnabled(playerid, bool:toggle)
+stock VOX_MODE:Vox_CycleMode(playerid, bool:includeMegaphone = false)
 {
-    if (!IsPlayerConnected(playerid)) return false;
+	if (!Vox_IsValidPlayer(playerid)) return VOX_MODE_NORMAL;
 
-    if (toggle)
-    {
-        g_VoxHTEnabled[playerid] = true;
-        SvAddKey(playerid, g_VoxHTKey);
-
-        new freqKey = g_VoxHTPlayerFreqKey[playerid];
-        if (freqKey > 0)
-        {
-            new slot = Vox_GetOrCreateHTChannel(freqKey);
-            if (slot != -1 && g_VoxHTChannels[slot][e_VoxHTStream] != SV_NULL)
-            {
-                if (!SvHasListenerInStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid))
-                {
-                    SvAttachListenerToStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid);
-                    g_VoxHTChannels[slot][e_VoxHTListeners]++;
-                }
-            }
-        }
-    }
-    else
-    {
-        g_VoxHTEnabled[playerid] = false;
-        SvRemoveKey(playerid, g_VoxHTKey);
-
-        if (g_VoxHTTransmitting[playerid])
-        {
-            Vox_SetHTTransmitting(playerid, false);
-        }
-
-        new freqKey = g_VoxHTPlayerFreqKey[playerid];
-        if (freqKey > 0)
-        {
-            new slot = Vox_FindHTChannel(freqKey);
-            if (slot != -1 && g_VoxHTChannels[slot][e_VoxHTStream] != SV_NULL)
-            {
-                if (SvHasListenerInStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid))
-                {
-                    SvDetachListenerFromStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid);
-                    g_VoxHTChannels[slot][e_VoxHTListeners]--;
-                    Vox_CleanupHTChannelIfEmpty(slot);
-                }
-            }
-        }
-    }
-    return true;
+	new maxMode = includeMegaphone ? (_:VOX_MODE_MEGAPHONE) : (_:VOX_MODE_SHOUT);
+	new next = (_:s_Vox[playerid][eVoxMode] + 1);
+	if (next > maxMode)
+	{
+		next = _:VOX_MODE_WHISPER;
+	}
+	Vox_SetMode(playerid, VOX_MODE:next);
+	return VOX_MODE:next;
 }
 
-stock bool:Vox_IsHTEnabled(playerid)
+stock Vox_GetModeName(VOX_MODE:mode, output[], size = sizeof(output))
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxHTEnabled[playerid];
+	new idx = _:mode;
+	if (idx < 0 || idx >= sizeof(s_VoxModeName))
+	{
+		output[0] = EOS;
+		return 0;
+	}
+	format(output, size, "%s", s_VoxModeName[idx]);
+	return 1;
 }
 
-stock bool:Vox_SetHTFrequency(playerid, Float:frequency)
+stock bool:Vox_SetDefaultRange(Float:range)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-
-    new oldFreqKey = g_VoxHTPlayerFreqKey[playerid];
-    new Float:oldFreq = Vox_DecodeFrequency(oldFreqKey);
-    new newFreqKey = Vox_EncodeFrequency(frequency);
-
-    if (oldFreqKey == newFreqKey) return true;
-
-    // Detach from old channel
-    if (oldFreqKey > 0)
-    {
-        new oldSlot = Vox_FindHTChannel(oldFreqKey);
-        if (oldSlot != -1 && g_VoxHTChannels[oldSlot][e_VoxHTStream] != SV_NULL)
-        {
-            if (g_VoxHTTransmitting[playerid])
-            {
-                SvDetachSpeakerFromStream(g_VoxHTChannels[oldSlot][e_VoxHTStream], playerid);
-            }
-            if (SvHasListenerInStream(g_VoxHTChannels[oldSlot][e_VoxHTStream], playerid))
-            {
-                SvDetachListenerFromStream(g_VoxHTChannels[oldSlot][e_VoxHTStream], playerid);
-                g_VoxHTChannels[oldSlot][e_VoxHTListeners]--;
-                Vox_CleanupHTChannelIfEmpty(oldSlot);
-            }
-        }
-    }
-
-    g_VoxHTPlayerFreqKey[playerid] = newFreqKey;
-
-    // Attach to new channel if HT is enabled
-    if (g_VoxHTEnabled[playerid] && newFreqKey > 0)
-    {
-        new newSlot = Vox_GetOrCreateHTChannel(newFreqKey);
-        if (newSlot != -1 && g_VoxHTChannels[newSlot][e_VoxHTStream] != SV_NULL)
-        {
-            if (!SvHasListenerInStream(g_VoxHTChannels[newSlot][e_VoxHTStream], playerid))
-            {
-                SvAttachListenerToStream(g_VoxHTChannels[newSlot][e_VoxHTStream], playerid);
-                g_VoxHTChannels[newSlot][e_VoxHTListeners]++;
-            }
-            if (g_VoxHTTransmitting[playerid])
-            {
-                SvAttachSpeakerToStream(g_VoxHTChannels[newSlot][e_VoxHTStream], playerid);
-            }
-        }
-    }
-
-    #if !defined VOX_DISABLE_CALLBACKS
-        CallLocalFunction("OnVoxHTFrequencyChanged", "iff", playerid, oldFreq, frequency);
-    #endif
-    return true;
+	if (range <= 0.0) return false;
+	s_VoxDefaultRange = range;
+	return true;
 }
 
-stock Float:Vox_GetHTFrequency(playerid)
+stock Float:Vox_GetDefaultRange()
 {
-    if (!IsPlayerConnected(playerid)) return 0.0;
-    return Vox_DecodeFrequency(g_VoxHTPlayerFreqKey[playerid]);
+	return s_VoxDefaultRange;
 }
 
-stock bool:Vox_SetHTTransmitting(playerid, bool:transmitting)
+stock bool:Vox_MuteLocal(playerid, bool:mute)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    if (!g_VoxHTEnabled[playerid] && transmitting) return false;
+	if (!Vox_IsValidPlayer(playerid)) return false;
 
-    new freqKey = g_VoxHTPlayerFreqKey[playerid];
-    if (freqKey <= 0 && transmitting) return false;
-
-    new slot = Vox_FindHTChannel(freqKey);
-    if (transmitting)
-    {
-        if (slot == -1)
-        {
-            slot = Vox_GetOrCreateHTChannel(freqKey);
-        }
-        if (slot == -1 || g_VoxHTChannels[slot][e_VoxHTStream] == SV_NULL) return false;
-
-        g_VoxHTTransmitting[playerid] = true;
-        SvAttachSpeakerToStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid);
-        SvStartRecord(playerid);
-
-        #if !defined VOX_DISABLE_CALLBACKS
-            CallLocalFunction("OnVoxHTTransmitStart", "if", playerid, Vox_DecodeFrequency(freqKey));
-        #endif
-    }
-    else
-    {
-        if (g_VoxHTTransmitting[playerid])
-        {
-            g_VoxHTTransmitting[playerid] = false;
-            if (slot != -1 && g_VoxHTChannels[slot][e_VoxHTStream] != SV_NULL)
-            {
-                SvDetachSpeakerFromStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid);
-            }
-            if (!g_VoxLocalTalking[playerid] && !g_VoxAdminBroadcasting[playerid] && g_VoxPhonePartner[playerid] == INVALID_PLAYER_ID)
-            {
-                SvStopRecord(playerid);
-            }
-
-            #if !defined VOX_DISABLE_CALLBACKS
-                CallLocalFunction("OnVoxHTTransmitStop", "if", playerid, Vox_DecodeFrequency(freqKey));
-            #endif
-        }
-    }
-    return true;
+	s_Vox[playerid][eVoxLocalMuted] = mute;
+	if (mute)
+	{
+		SvRemoveKey(playerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		Vox_StopLocalTalk(playerid);
+	}
+	else if (s_Vox[playerid][eVoxLocal] &&
+	         (s_Vox[playerid][eVoxPartner] == INVALID_PLAYER_ID || s_Vox[playerid][eVoxCallKeepLocal]))
+	{
+		SvAddKey(playerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+	}
+	return true;
 }
 
-stock bool:Vox_IsHTTransmitting(playerid)
+stock bool:Vox_IsLocalMuted(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxHTTransmitting[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxLocalMuted];
 }
 
-stock bool:Vox_LockHTFrequency(Float:frequency, bool:locked)
+stock bool:Vox_IsTalking(playerid)
 {
-    new freqKey = Vox_EncodeFrequency(frequency);
-    if (freqKey <= 0) return false;
-
-    new slot = Vox_GetOrCreateHTChannel(freqKey);
-    if (slot == -1) return false;
-
-    g_VoxHTChannels[slot][e_VoxHTLocked] = locked;
-    if (!locked)
-    {
-        Vox_CleanupHTChannelIfEmpty(slot);
-    }
-    return true;
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxTalking];
 }
 
-stock bool:Vox_IsHTFrequencyLocked(Float:frequency)
+// ----------------------------------------------------------------------------
+// 3. Radio / Handy Talky (HT) API
+// ----------------------------------------------------------------------------
+
+stock bool:Vox_SetRadio(playerid, bool:enable)
 {
-    new freqKey = Vox_EncodeFrequency(frequency);
-    if (freqKey <= 0) return false;
+	if (!Vox_IsValidPlayer(playerid)) return false;
 
-    new slot = Vox_FindHTChannel(freqKey);
-    if (slot == -1) return false;
-    return g_VoxHTChannels[slot][e_VoxHTLocked];
+	if (enable)
+	{
+		s_Vox[playerid][eVoxRadio] = true;
+		SvAddKey(playerid, s_VoxKeys[_:VOX_KEY_RADIO]);
+
+		new freqKey = s_Vox[playerid][eVoxFreqKey];
+		if (freqKey > 0)
+		{
+			new slot = Vox_GetOrCreateChan(freqKey);
+			if (slot != -1 && s_VoxChan[slot][eChanStream] != SV_NULL)
+			{
+				if (!SvHasListenerInStream(s_VoxChan[slot][eChanStream], playerid))
+				{
+					SvAttachListenerToStream(s_VoxChan[slot][eChanStream], playerid);
+					s_VoxChan[slot][eChanListeners]++;
+				}
+			}
+		}
+	}
+	else
+	{
+		s_Vox[playerid][eVoxRadio] = false;
+		SvRemoveKey(playerid, s_VoxKeys[_:VOX_KEY_RADIO]);
+
+		if (s_Vox[playerid][eVoxRadioTalking])
+		{
+			Vox_RadioTalk(playerid, false);
+		}
+
+		new freqKey = s_Vox[playerid][eVoxFreqKey];
+		if (freqKey > 0)
+		{
+			new slot = Vox_FindChan(freqKey);
+			if (slot != -1 && s_VoxChan[slot][eChanStream] != SV_NULL)
+			{
+				if (SvHasListenerInStream(s_VoxChan[slot][eChanStream], playerid))
+				{
+					SvDetachListenerFromStream(s_VoxChan[slot][eChanStream], playerid);
+					s_VoxChan[slot][eChanListeners]--;
+					Vox_PruneChan(slot);
+				}
+			}
+		}
+	}
+	return true;
 }
 
-stock Vox_GetHTFrequencyListeners(Float:frequency)
+stock bool:Vox_HasRadio(playerid)
 {
-    new freqKey = Vox_EncodeFrequency(frequency);
-    if (freqKey <= 0) return 0;
-
-    new slot = Vox_FindHTChannel(freqKey);
-    if (slot == -1) return 0;
-    return g_VoxHTChannels[slot][e_VoxHTListeners];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxRadio];
 }
 
-// =============================================================================
-// Phone Call Voice API (1-on-1)
-// =============================================================================
-
-stock bool:Vox_StartPhoneCall(callerid, targetid, bool:keepLocalVoice = true)
+stock bool:Vox_SetFreq(playerid, Float:freq)
 {
-    if (!IsPlayerConnected(callerid) || !IsPlayerConnected(targetid) || callerid == targetid)
-    {
-        return false;
-    }
+	if (!Vox_IsValidPlayer(playerid)) return false;
 
-    if (g_VoxPhonePartner[callerid] != INVALID_PLAYER_ID)
-    {
-        Vox_EndPhoneCall(callerid);
-    }
-    if (g_VoxPhonePartner[targetid] != INVALID_PLAYER_ID)
-    {
-        Vox_EndPhoneCall(targetid);
-    }
+	new oldKey = s_Vox[playerid][eVoxFreqKey];
+	new Float:oldFreq = Vox_DecodeFreq(oldKey);
+	new newKey = Vox_EncodeFreq(freq);
 
-    // Create bi-directional high-range DLStreams
-    new streamCaller[20];
-    new streamTarget[20];
-    format(streamCaller, sizeof(streamCaller), "VoxPhone_%d", callerid);
-    format(streamTarget, sizeof(streamTarget), "VoxPhone_%d", targetid);
+	if (oldKey == newKey) return true;
 
-    g_VoxPhoneStream[callerid] = SvCreateDLStreamAtPlayer(VOX_PHONE_STREAM_DISTANCE, 1, callerid, VOX_COLOR_PHONE, streamCaller);
-    g_VoxPhoneStream[targetid] = SvCreateDLStreamAtPlayer(VOX_PHONE_STREAM_DISTANCE, 1, targetid, VOX_COLOR_PHONE, streamTarget);
+	if (s_Vox[playerid][eVoxRadioTalking])
+	{
+		Vox_RadioTalk(playerid, false);
+	}
 
-    if (g_VoxPhoneStream[callerid] != SV_NULL)
-    {
-        SvAttachSpeakerToStream(g_VoxPhoneStream[callerid], callerid);
-        SvAttachListenerToStream(g_VoxPhoneStream[callerid], targetid);
-    }
-    if (g_VoxPhoneStream[targetid] != SV_NULL)
-    {
-        SvAttachSpeakerToStream(g_VoxPhoneStream[targetid], targetid);
-        SvAttachListenerToStream(g_VoxPhoneStream[targetid], callerid);
-    }
+	if (oldKey > 0)
+	{
+		new oldSlot = Vox_FindChan(oldKey);
+		if (oldSlot != -1 && s_VoxChan[oldSlot][eChanStream] != SV_NULL)
+		{
+			if (SvHasListenerInStream(s_VoxChan[oldSlot][eChanStream], playerid))
+			{
+				SvDetachListenerFromStream(s_VoxChan[oldSlot][eChanStream], playerid);
+				s_VoxChan[oldSlot][eChanListeners]--;
+				Vox_PruneChan(oldSlot);
+			}
+		}
+	}
 
-    g_VoxPhonePartner[callerid] = targetid;
-    g_VoxPhonePartner[targetid] = callerid;
-    g_VoxPhoneKeepLocal[callerid] = keepLocalVoice;
-    g_VoxPhoneKeepLocal[targetid] = keepLocalVoice;
-    g_VoxPhoneMuted[callerid] = false;
-    g_VoxPhoneMuted[targetid] = false;
+	s_Vox[playerid][eVoxFreqKey] = newKey;
 
-    // Start recording for both players so they can speak continuously
-    SvStartRecord(callerid);
-    SvStartRecord(targetid);
+	if (s_Vox[playerid][eVoxRadio] && newKey > 0)
+	{
+		new newSlot = Vox_GetOrCreateChan(newKey);
+		if (newSlot != -1 && s_VoxChan[newSlot][eChanStream] != SV_NULL)
+		{
+			if (!SvHasListenerInStream(s_VoxChan[newSlot][eChanStream], playerid))
+			{
+				SvAttachListenerToStream(s_VoxChan[newSlot][eChanStream], playerid);
+				s_VoxChan[newSlot][eChanListeners]++;
+			}
+		}
+	}
 
-    #if !defined VOX_DISABLE_CALLBACKS
-        CallLocalFunction("OnVoxPhoneCallStarted", "ii", callerid, targetid);
-    #endif
-    return true;
+	#if !defined VOX_DISABLE_CALLBACKS
+		if (funcidx("OnVoxFreq") != -1)
+		{
+			CallLocalFunction("OnVoxFreq", "iff", playerid, oldFreq, Vox_DecodeFreq(newKey));
+		}
+	#endif
+	return true;
 }
 
-stock bool:Vox_EndPhoneCall(playerid)
+stock Float:Vox_GetFreq(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-
-    new partnerid = g_VoxPhonePartner[playerid];
-    if (partnerid == INVALID_PLAYER_ID) return false;
-
-    // Cleanup streams
-    if (g_VoxPhoneStream[playerid] != SV_NULL)
-    {
-        SvDeleteStream(g_VoxPhoneStream[playerid]);
-        g_VoxPhoneStream[playerid] = SV_NULL;
-    }
-    if (IsPlayerConnected(partnerid) && g_VoxPhoneStream[partnerid] != SV_NULL)
-    {
-        SvDeleteStream(g_VoxPhoneStream[partnerid]);
-        g_VoxPhoneStream[partnerid] = SV_NULL;
-    }
-
-    // Stop recording unless transmitting on HT or talking local
-    if (!g_VoxLocalTalking[playerid] && !g_VoxHTTransmitting[playerid] && !g_VoxAdminBroadcasting[playerid])
-    {
-        SvStopRecord(playerid);
-    }
-    if (IsPlayerConnected(partnerid))
-    {
-        if (!g_VoxLocalTalking[partnerid] && !g_VoxHTTransmitting[partnerid] && !g_VoxAdminBroadcasting[partnerid])
-        {
-            SvStopRecord(partnerid);
-        }
-    }
-
-    g_VoxPhonePartner[playerid] = INVALID_PLAYER_ID;
-    g_VoxPhoneKeepLocal[playerid] = true;
-    g_VoxPhoneMuted[playerid] = false;
-
-    if (IsPlayerConnected(partnerid))
-    {
-        g_VoxPhonePartner[partnerid] = INVALID_PLAYER_ID;
-        g_VoxPhoneKeepLocal[partnerid] = true;
-        g_VoxPhoneMuted[partnerid] = false;
-    }
-
-    #if !defined VOX_DISABLE_CALLBACKS
-        CallLocalFunction("OnVoxPhoneCallEnded", "ii", playerid, partnerid);
-    #endif
-    return true;
+	if (!Vox_IsValidPlayer(playerid)) return 0.0;
+	return Vox_DecodeFreq(s_Vox[playerid][eVoxFreqKey]);
 }
 
-stock bool:Vox_IsInPhoneCall(playerid)
+stock bool:Vox_RadioTalk(playerid, bool:talking)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return (g_VoxPhonePartner[playerid] != INVALID_PLAYER_ID);
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	if (talking && (!s_Vox[playerid][eVoxRadio] || s_Vox[playerid][eVoxMuted])) return false;
+
+	new freqKey = s_Vox[playerid][eVoxFreqKey];
+	if (talking && freqKey <= 0) return false;
+
+	new slot = Vox_FindChan(freqKey);
+	if (talking)
+	{
+		if (slot == -1) slot = Vox_GetOrCreateChan(freqKey);
+		if (slot == -1 || s_VoxChan[slot][eChanStream] == SV_NULL) return false;
+
+		s_Vox[playerid][eVoxRadioTalking] = true;
+		SvAttachSpeakerToStream(s_VoxChan[slot][eChanStream], playerid);
+		SvStartRecord(playerid);
+
+		#if !defined VOX_DISABLE_CALLBACKS
+			if (funcidx("OnVoxRadio") != -1)
+			{
+				CallLocalFunction("OnVoxRadio", "ifi", playerid, Vox_DecodeFreq(freqKey), 1);
+			}
+		#endif
+	}
+	else if (s_Vox[playerid][eVoxRadioTalking])
+	{
+		s_Vox[playerid][eVoxRadioTalking] = false;
+		if (slot != -1 && s_VoxChan[slot][eChanStream] != SV_NULL)
+		{
+			SvDetachSpeakerFromStream(s_VoxChan[slot][eChanStream], playerid);
+		}
+		Vox_SyncRecord(playerid);
+
+		#if !defined VOX_DISABLE_CALLBACKS
+			if (funcidx("OnVoxRadio") != -1)
+			{
+				CallLocalFunction("OnVoxRadio", "ifi", playerid, Vox_DecodeFreq(freqKey), 0);
+			}
+		#endif
+	}
+	return true;
 }
 
-stock Vox_GetPhoneCallPartner(playerid)
+stock bool:Vox_IsRadioTalking(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return INVALID_PLAYER_ID;
-    return g_VoxPhonePartner[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxRadioTalking];
 }
 
-stock bool:Vox_SetPhoneCallMuted(playerid, bool:mute)
+stock bool:Vox_LockFreq(Float:freq, bool:locked)
 {
-    if (!IsPlayerConnected(playerid) || g_VoxPhonePartner[playerid] == INVALID_PLAYER_ID)
-    {
-        return false;
-    }
+	new freqKey = Vox_EncodeFreq(freq);
+	if (freqKey <= 0) return false;
 
-    g_VoxPhoneMuted[playerid] = mute;
-    if (g_VoxPhoneStream[playerid] != SV_NULL)
-    {
-        if (mute)
-        {
-            SvDetachSpeakerFromStream(g_VoxPhoneStream[playerid], playerid);
-        }
-        else
-        {
-            SvAttachSpeakerToStream(g_VoxPhoneStream[playerid], playerid);
-        }
-    }
-    return true;
+	new slot = Vox_GetOrCreateChan(freqKey);
+	if (slot == -1) return false;
+
+	s_VoxChan[slot][eChanLocked] = locked;
+	if (!locked) Vox_PruneChan(slot);
+	return true;
 }
 
-stock bool:Vox_IsPhoneCallMuted(playerid)
+stock bool:Vox_IsFreqLocked(Float:freq)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxPhoneMuted[playerid];
+	new slot = Vox_FindChan(Vox_EncodeFreq(freq));
+	return (slot != -1) ? s_VoxChan[slot][eChanLocked] : false;
 }
 
-// =============================================================================
-// Global Admin Voice API
-// =============================================================================
-
-stock bool:Vox_SetAdminVoiceEnabled(playerid, bool:toggle)
+stock Vox_CountFreq(Float:freq)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-
-    Vox_EnsureAdminStream();
-    g_VoxAdminEnabled[playerid] = toggle;
-
-    if (!toggle && g_VoxAdminBroadcasting[playerid])
-    {
-        Vox_SetAdminVoiceMode(playerid, false);
-    }
-    return true;
+	new slot = Vox_FindChan(Vox_EncodeFreq(freq));
+	return (slot != -1) ? s_VoxChan[slot][eChanListeners] : 0;
 }
 
-stock bool:Vox_IsAdminVoiceEnabled(playerid)
+stock bool:Vox_SetRadioEffect(bool:enabled)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxAdminEnabled[playerid];
+	s_VoxRadioEffectOn = enabled;
+	if (enabled)
+	{
+		Vox_EnsureRadioEffect();
+		if (s_VoxRadioEffect != SV_NULL)
+		{
+			for (new i = 0; i < VOX_MAX_CHANNELS; i++)
+			{
+				if (s_VoxChan[i][eChanUsed] && s_VoxChan[i][eChanStream] != SV_NULL)
+				{
+					SvEffectAttachStream(s_VoxRadioEffect, s_VoxChan[i][eChanStream]);
+				}
+			}
+		}
+	}
+	else if (s_VoxRadioEffect != SV_NULL)
+	{
+		for (new i = 0; i < VOX_MAX_CHANNELS; i++)
+		{
+			if (s_VoxChan[i][eChanUsed] && s_VoxChan[i][eChanStream] != SV_NULL)
+			{
+				SvEffectDetachStream(s_VoxRadioEffect, s_VoxChan[i][eChanStream]);
+			}
+		}
+		SvEffectDelete(s_VoxRadioEffect);
+		s_VoxRadioEffect = SV_NULL;
+	}
+	return true;
 }
 
-stock bool:Vox_SetAdminVoiceMode(playerid, bool:broadcastActive)
+stock bool:Vox_HasRadioEffect()
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    if (broadcastActive && !g_VoxAdminEnabled[playerid]) return false;
-
-    Vox_EnsureAdminStream();
-
-    if (broadcastActive)
-    {
-        g_VoxAdminBroadcasting[playerid] = true;
-        SvAttachSpeakerToStream(g_VoxAdminStream, playerid);
-        SvStartRecord(playerid);
-
-        #if !defined VOX_DISABLE_CALLBACKS
-            CallLocalFunction("OnVoxAdminVoiceStart", "i", playerid);
-        #endif
-    }
-    else
-    {
-        if (g_VoxAdminBroadcasting[playerid])
-        {
-            g_VoxAdminBroadcasting[playerid] = false;
-            SvDetachSpeakerFromStream(g_VoxAdminStream, playerid);
-            if (!g_VoxLocalTalking[playerid] && !g_VoxHTTransmitting[playerid] && g_VoxPhonePartner[playerid] == INVALID_PLAYER_ID)
-            {
-                SvStopRecord(playerid);
-            }
-
-            #if !defined VOX_DISABLE_CALLBACKS
-                CallLocalFunction("OnVoxAdminVoiceStop", "i", playerid);
-            #endif
-        }
-    }
-    return true;
+	return s_VoxRadioEffectOn;
 }
 
-stock bool:Vox_IsAdminVoiceBroadcasting(playerid)
+// ----------------------------------------------------------------------------
+// 4. Phone Call Voice API (Lightweight GStream — Works Across All Interiors!)
+// ----------------------------------------------------------------------------
+
+stock bool:Vox_Call(callerid, targetid, bool:keepLocal = true)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxAdminBroadcasting[playerid];
+	if (!Vox_IsValidPlayer(callerid) || !Vox_IsValidPlayer(targetid) || callerid == targetid)
+	{
+		return false;
+	}
+
+	if (s_Vox[callerid][eVoxPartner] != INVALID_PLAYER_ID) Vox_Hangup(callerid);
+	if (s_Vox[targetid][eVoxPartner] != INVALID_PLAYER_ID) Vox_Hangup(targetid);
+
+	new labelA[20], labelB[20];
+	format(labelA, sizeof(labelA), "Call_%d", callerid);
+	format(labelB, sizeof(labelB), "Call_%d", targetid);
+
+	// Use Global Streams (zero 3D distance overhead, works across any interior/VW)
+	s_Vox[callerid][eVoxCallStream] = SvCreateGStream(VOX_COLOR_PHONE, labelA);
+	s_Vox[targetid][eVoxCallStream] = SvCreateGStream(VOX_COLOR_PHONE, labelB);
+
+	if (s_Vox[callerid][eVoxCallStream] != SV_NULL)
+	{
+		SvAttachSpeakerToStream(s_Vox[callerid][eVoxCallStream], callerid);
+		SvAttachListenerToStream(s_Vox[callerid][eVoxCallStream], targetid);
+	}
+	if (s_Vox[targetid][eVoxCallStream] != SV_NULL)
+	{
+		SvAttachSpeakerToStream(s_Vox[targetid][eVoxCallStream], targetid);
+		SvAttachListenerToStream(s_Vox[targetid][eVoxCallStream], callerid);
+	}
+
+	s_Vox[callerid][eVoxPartner] = targetid;
+	s_Vox[targetid][eVoxPartner] = callerid;
+	s_Vox[callerid][eVoxCallKeepLocal] = keepLocal;
+	s_Vox[targetid][eVoxCallKeepLocal] = keepLocal;
+	s_Vox[callerid][eVoxCallMuted] = false;
+	s_Vox[targetid][eVoxCallMuted] = false;
+
+	if (!keepLocal)
+	{
+		SvRemoveKey(callerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		SvRemoveKey(targetid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		Vox_StopLocalTalk(callerid);
+		Vox_StopLocalTalk(targetid);
+	}
+
+	SvStartRecord(callerid);
+	SvStartRecord(targetid);
+
+	#if !defined VOX_DISABLE_CALLBACKS
+		if (funcidx("OnVoxCallStart") != -1)
+		{
+			CallLocalFunction("OnVoxCallStart", "ii", callerid, targetid);
+		}
+	#endif
+	return true;
 }
 
-stock bool:Vox_MutePlayerGlobal(playerid, bool:mute)
+stock bool:Vox_Hangup(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
+	if (!Vox_IsValidPlayer(playerid)) return false;
 
-    Vox_EnsureAdminStream();
-    g_VoxGlobalMuted[playerid] = mute;
+	new partnerid = s_Vox[playerid][eVoxPartner];
+	if (partnerid == INVALID_PLAYER_ID) return false;
 
-    if (mute)
-    {
-        SvDetachListenerFromStream(g_VoxAdminStream, playerid);
-    }
-    else
-    {
-        if (!SvHasListenerInStream(g_VoxAdminStream, playerid))
-        {
-            SvAttachListenerToStream(g_VoxAdminStream, playerid);
-        }
-    }
-    return true;
+	if (s_Vox[playerid][eVoxCallStream] != SV_NULL)
+	{
+		SvDeleteStream(s_Vox[playerid][eVoxCallStream]);
+		s_Vox[playerid][eVoxCallStream] = SV_NULL;
+	}
+	if (Vox_IsValidPlayer(partnerid) && s_Vox[partnerid][eVoxCallStream] != SV_NULL)
+	{
+		SvDeleteStream(s_Vox[partnerid][eVoxCallStream]);
+		s_Vox[partnerid][eVoxCallStream] = SV_NULL;
+	}
+
+	s_Vox[playerid][eVoxPartner] = INVALID_PLAYER_ID;
+	s_Vox[playerid][eVoxCallKeepLocal] = true;
+	s_Vox[playerid][eVoxCallMuted] = false;
+
+	if (s_Vox[playerid][eVoxLocal] && !s_Vox[playerid][eVoxLocalMuted])
+	{
+		SvAddKey(playerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+	}
+	Vox_SyncRecord(playerid);
+
+	if (Vox_IsValidPlayer(partnerid))
+	{
+		s_Vox[partnerid][eVoxPartner] = INVALID_PLAYER_ID;
+		s_Vox[partnerid][eVoxCallKeepLocal] = true;
+		s_Vox[partnerid][eVoxCallMuted] = false;
+
+		if (s_Vox[partnerid][eVoxLocal] && !s_Vox[partnerid][eVoxLocalMuted])
+		{
+			SvAddKey(partnerid, s_VoxKeys[_:VOX_KEY_LOCAL]);
+		}
+		Vox_SyncRecord(partnerid);
+	}
+
+	#if !defined VOX_DISABLE_CALLBACKS
+		if (funcidx("OnVoxCallEnd") != -1)
+		{
+			CallLocalFunction("OnVoxCallEnd", "ii", playerid, partnerid);
+		}
+	#endif
+	return true;
 }
 
-stock bool:Vox_IsPlayerGlobalMuted(playerid)
+stock bool:Vox_InCall(playerid)
 {
-    if (!IsPlayerConnected(playerid)) return false;
-    return g_VoxGlobalMuted[playerid];
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return (s_Vox[playerid][eVoxPartner] != INVALID_PLAYER_ID);
 }
 
-// =============================================================================
-// Lifecycle & Player Cleanup
-// =============================================================================
+stock Vox_GetPartner(playerid)
+{
+	if (!Vox_IsValidPlayer(playerid)) return INVALID_PLAYER_ID;
+	return s_Vox[playerid][eVoxPartner];
+}
+
+stock bool:Vox_MuteCall(playerid, bool:mute)
+{
+	if (!Vox_IsValidPlayer(playerid) || s_Vox[playerid][eVoxPartner] == INVALID_PLAYER_ID)
+	{
+		return false;
+	}
+
+	s_Vox[playerid][eVoxCallMuted] = mute;
+	if (s_Vox[playerid][eVoxCallStream] != SV_NULL)
+	{
+		if (mute)
+		{
+			SvDetachSpeakerFromStream(s_Vox[playerid][eVoxCallStream], playerid);
+		}
+		else
+		{
+			SvAttachSpeakerToStream(s_Vox[playerid][eVoxCallStream], playerid);
+		}
+	}
+	return true;
+}
+
+stock bool:Vox_IsCallMuted(playerid)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxCallMuted];
+}
+
+// ----------------------------------------------------------------------------
+// 5. Global Admin Broadcast API (with Optional Push-To-Talk Key)
+// ----------------------------------------------------------------------------
+
+stock bool:Vox_SetAdmin(playerid, bool:enable)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+
+	Vox_EnsureAdminStream();
+	s_Vox[playerid][eVoxAdmin] = enable;
+
+	if (enable)
+	{
+		SvAddKey(playerid, s_VoxKeys[_:VOX_KEY_ADMIN]);
+	}
+	else
+	{
+		SvRemoveKey(playerid, s_VoxKeys[_:VOX_KEY_ADMIN]);
+		if (s_Vox[playerid][eVoxAdminTalking])
+		{
+			Vox_AdminTalk(playerid, false);
+		}
+	}
+	return true;
+}
+
+stock bool:Vox_IsAdmin(playerid)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxAdmin];
+}
+
+stock bool:Vox_AdminTalk(playerid, bool:talking)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	if (talking && (!s_Vox[playerid][eVoxAdmin] || s_Vox[playerid][eVoxMuted])) return false;
+
+	Vox_EnsureAdminStream();
+
+	if (talking)
+	{
+		s_Vox[playerid][eVoxAdminTalking] = true;
+		SvAttachSpeakerToStream(s_VoxAdminStream, playerid);
+		SvStartRecord(playerid);
+
+		#if !defined VOX_DISABLE_CALLBACKS
+			if (funcidx("OnVoxAdmin") != -1)
+			{
+				CallLocalFunction("OnVoxAdmin", "ii", playerid, 1);
+			}
+		#endif
+	}
+	else if (s_Vox[playerid][eVoxAdminTalking])
+	{
+		s_Vox[playerid][eVoxAdminTalking] = false;
+		SvDetachSpeakerFromStream(s_VoxAdminStream, playerid);
+		Vox_SyncRecord(playerid);
+
+		#if !defined VOX_DISABLE_CALLBACKS
+			if (funcidx("OnVoxAdmin") != -1)
+			{
+				CallLocalFunction("OnVoxAdmin", "ii", playerid, 0);
+			}
+		#endif
+	}
+	return true;
+}
+
+stock bool:Vox_IsAdminTalking(playerid)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxAdminTalking];
+}
+
+stock bool:Vox_DeafenAdmin(playerid, bool:deafen)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+
+	Vox_EnsureAdminStream();
+	s_Vox[playerid][eVoxAdminDeafened] = deafen;
+
+	if (deafen)
+	{
+		SvDetachListenerFromStream(s_VoxAdminStream, playerid);
+	}
+	else if (!SvHasListenerInStream(s_VoxAdminStream, playerid))
+	{
+		SvAttachListenerToStream(s_VoxAdminStream, playerid);
+	}
+	return true;
+}
+
+stock bool:Vox_IsAdminDeafened(playerid)
+{
+	if (!Vox_IsValidPlayer(playerid)) return false;
+	return s_Vox[playerid][eVoxAdminDeafened];
+}
+
+// ----------------------------------------------------------------------------
+// 6. Lifecycle & Leak-Free Cleanup
+// ----------------------------------------------------------------------------
 
 stock Vox_InitPlayer(playerid)
 {
-    g_VoxLocalDistance[playerid] = g_VoxDefaultLocalDistance;
-    g_VoxLocalEnabled[playerid] = false;
-    g_VoxLocalMuted[playerid] = false;
-    g_VoxLocalTalking[playerid] = false;
-    g_VoxLocalStream[playerid] = SV_NULL;
+	if (playerid < 0 || playerid >= MAX_PLAYERS) return 0;
 
-    g_VoxHTEnabled[playerid] = false;
-    g_VoxHTPlayerFreqKey[playerid] = 0;
-    g_VoxHTTransmitting[playerid] = false;
+	static const empty[E_VOX_PLAYER];
+	s_Vox[playerid] = empty;
+	s_Vox[playerid][eVoxRange] = s_VoxDefaultRange;
+	s_Vox[playerid][eVoxMode] = VOX_MODE_NORMAL;
+	s_Vox[playerid][eVoxPartner] = INVALID_PLAYER_ID;
+	s_Vox[playerid][eVoxCallKeepLocal] = true;
 
-    g_VoxPhonePartner[playerid] = INVALID_PLAYER_ID;
-    g_VoxPhoneStream[playerid] = SV_NULL;
-    g_VoxPhoneKeepLocal[playerid] = true;
-    g_VoxPhoneMuted[playerid] = false;
-
-    g_VoxAdminEnabled[playerid] = false;
-    g_VoxAdminBroadcasting[playerid] = false;
-    g_VoxGlobalMuted[playerid] = false;
-
-    // Attach to admin broadcast stream by default
-    Vox_EnsureAdminStream();
-    if (!SvHasListenerInStream(g_VoxAdminStream, playerid))
-    {
-        SvAttachListenerToStream(g_VoxAdminStream, playerid);
-    }
-    return 1;
+	Vox_EnsureAdminStream();
+	if (s_VoxAdminStream != SV_NULL && !SvHasListenerInStream(s_VoxAdminStream, playerid))
+	{
+		SvAttachListenerToStream(s_VoxAdminStream, playerid);
+	}
+	return 1;
 }
 
 stock Vox_CleanupPlayer(playerid)
 {
-    // 1. Phone cleanup
-    if (g_VoxPhonePartner[playerid] != INVALID_PLAYER_ID)
-    {
-        Vox_EndPhoneCall(playerid);
-    }
-    if (g_VoxPhoneStream[playerid] != SV_NULL)
-    {
-        SvDeleteStream(g_VoxPhoneStream[playerid]);
-        g_VoxPhoneStream[playerid] = SV_NULL;
-    }
+	if (playerid < 0 || playerid >= MAX_PLAYERS) return 0;
 
-    // 2. HT cleanup
-    if (g_VoxHTTransmitting[playerid])
-    {
-        Vox_SetHTTransmitting(playerid, false);
-    }
-    new freqKey = g_VoxHTPlayerFreqKey[playerid];
-    if (freqKey > 0)
-    {
-        new slot = Vox_FindHTChannel(freqKey);
-        if (slot != -1 && g_VoxHTChannels[slot][e_VoxHTStream] != SV_NULL)
-        {
-            if (SvHasListenerInStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid))
-            {
-                SvDetachListenerFromStream(g_VoxHTChannels[slot][e_VoxHTStream], playerid);
-                g_VoxHTChannels[slot][e_VoxHTListeners]--;
-                Vox_CleanupHTChannelIfEmpty(slot);
-            }
-        }
-    }
-    g_VoxHTEnabled[playerid] = false;
-    g_VoxHTPlayerFreqKey[playerid] = 0;
+	// 1. Phone call cleanup
+	if (s_Vox[playerid][eVoxPartner] != INVALID_PLAYER_ID)
+	{
+		Vox_Hangup(playerid);
+	}
+	if (s_Vox[playerid][eVoxCallStream] != SV_NULL)
+	{
+		SvDeleteStream(s_Vox[playerid][eVoxCallStream]);
+		s_Vox[playerid][eVoxCallStream] = SV_NULL;
+	}
 
-    // 3. Admin voice cleanup
-    if (g_VoxAdminBroadcasting[playerid])
-    {
-        Vox_SetAdminVoiceMode(playerid, false);
-    }
-    if (g_VoxAdminStream != SV_NULL)
-    {
-        if (SvHasListenerInStream(g_VoxAdminStream, playerid))
-        {
-            SvDetachListenerFromStream(g_VoxAdminStream, playerid);
-        }
-    }
-    g_VoxAdminEnabled[playerid] = false;
-    g_VoxGlobalMuted[playerid] = false;
+	// 2. Radio cleanup
+	if (s_Vox[playerid][eVoxRadioTalking])
+	{
+		Vox_RadioTalk(playerid, false);
+	}
+	new freqKey = s_Vox[playerid][eVoxFreqKey];
+	if (freqKey > 0)
+	{
+		new slot = Vox_FindChan(freqKey);
+		if (slot != -1 && s_VoxChan[slot][eChanStream] != SV_NULL)
+		{
+			if (SvHasListenerInStream(s_VoxChan[slot][eChanStream], playerid))
+			{
+				SvDetachListenerFromStream(s_VoxChan[slot][eChanStream], playerid);
+				s_VoxChan[slot][eChanListeners]--;
+				Vox_PruneChan(slot);
+			}
+		}
+	}
 
-    // 4. Local proximity voice cleanup
-    if (g_VoxLocalTalking[playerid])
-    {
-        g_VoxLocalTalking[playerid] = false;
-        #if !defined VOX_DISABLE_CALLBACKS
-            CallLocalFunction("OnVoxPlayerLocalTalkStop", "i", playerid);
-        #endif
-    }
-    if (g_VoxLocalStream[playerid] != SV_NULL)
-    {
-        SvDeleteStream(g_VoxLocalStream[playerid]);
-        g_VoxLocalStream[playerid] = SV_NULL;
-    }
+	// 3. Admin voice cleanup
+	if (s_Vox[playerid][eVoxAdminTalking])
+	{
+		Vox_AdminTalk(playerid, false);
+	}
+	if (s_VoxAdminStream != SV_NULL && SvHasListenerInStream(s_VoxAdminStream, playerid))
+	{
+		SvDetachListenerFromStream(s_VoxAdminStream, playerid);
+	}
 
-    g_VoxLocalEnabled[playerid] = false;
-    g_VoxLocalMuted[playerid] = false;
-    g_VoxLocalDistance[playerid] = g_VoxDefaultLocalDistance;
+	// 4. Local stream cleanup
+	Vox_StopLocalTalk(playerid);
+	if (s_Vox[playerid][eVoxLocalStream] != SV_NULL)
+	{
+		SvDeleteStream(s_Vox[playerid][eVoxLocalStream]);
+		s_Vox[playerid][eVoxLocalStream] = SV_NULL;
+	}
 
-    SvRemoveAllKeys(playerid);
-    SvStopRecord(playerid);
-    return 1;
+	static const empty[E_VOX_PLAYER];
+	s_Vox[playerid] = empty;
+	s_Vox[playerid][eVoxRange] = s_VoxDefaultRange;
+	s_Vox[playerid][eVoxMode] = VOX_MODE_NORMAL;
+	s_Vox[playerid][eVoxPartner] = INVALID_PLAYER_ID;
+	s_Vox[playerid][eVoxCallKeepLocal] = true;
+
+	SvRemoveAllKeys(playerid);
+	SvStopRecord(playerid);
+	return 1;
 }
 
-// =============================================================================
-// ALS Hooking: OnPlayerConnect & OnPlayerDisconnect
-// =============================================================================
+stock Vox_Shutdown()
+{
+	for (new i = 0; i < MAX_PLAYERS; i++)
+	{
+		if (IsPlayerConnected(i))
+		{
+			Vox_CleanupPlayer(i);
+		}
+	}
+
+	for (new c = 0; c < VOX_MAX_CHANNELS; c++)
+	{
+		if (s_VoxChan[c][eChanUsed])
+		{
+			if (s_VoxChan[c][eChanStream] != SV_NULL)
+			{
+				SvDeleteStream(s_VoxChan[c][eChanStream]);
+				s_VoxChan[c][eChanStream] = SV_NULL;
+			}
+			s_VoxChan[c][eChanUsed] = false;
+			s_VoxChan[c][eChanFreqKey] = 0;
+			s_VoxChan[c][eChanLocked] = false;
+			s_VoxChan[c][eChanListeners] = 0;
+		}
+	}
+
+	if (s_VoxAdminStream != SV_NULL)
+	{
+		SvDeleteStream(s_VoxAdminStream);
+		s_VoxAdminStream = SV_NULL;
+	}
+	if (s_VoxRadioEffect != SV_NULL)
+	{
+		SvEffectDelete(s_VoxRadioEffect);
+		s_VoxRadioEffect = SV_NULL;
+	}
+	return 1;
+}
+
+// ----------------------------------------------------------------------------
+// ALS Hooks: Lifecycle & Push-To-Talk Keys
+// ----------------------------------------------------------------------------
 
 #if !defined VOX_DISABLE_AUTOCLEANUP
 
+#if defined FILTERSCRIPT
+public OnFilterScriptExit()
+{
+	Vox_Shutdown();
+
+	#if defined Vox_OnFilterScriptExit
+		return Vox_OnFilterScriptExit();
+	#else
+		return 1;
+	#endif
+}
+#if defined _ALS_OnFilterScriptExit
+	#undef OnFilterScriptExit
+#else
+	#define _ALS_OnFilterScriptExit
+#endif
+#define OnFilterScriptExit Vox_OnFilterScriptExit
+#if defined Vox_OnFilterScriptExit
+	forward Vox_OnFilterScriptExit();
+#endif
+#else
+public OnGameModeExit()
+{
+	Vox_Shutdown();
+
+	#if defined Vox_OnGameModeExit
+		return Vox_OnGameModeExit();
+	#else
+		return 1;
+	#endif
+}
+#if defined _ALS_OnGameModeExit
+	#undef OnGameModeExit
+#else
+	#define _ALS_OnGameModeExit
+#endif
+#define OnGameModeExit Vox_OnGameModeExit
+#if defined Vox_OnGameModeExit
+	forward Vox_OnGameModeExit();
+#endif
+#endif
+
 public OnPlayerConnect(playerid)
 {
-    Vox_InitPlayer(playerid);
+	Vox_InitPlayer(playerid);
 
-    #if defined Vox_OnPlayerConnect
-        return Vox_OnPlayerConnect(playerid);
-    #else
-        return 1;
-    #endif
+	#if defined Vox_OnPlayerConnect
+		return Vox_OnPlayerConnect(playerid);
+	#else
+		return 1;
+	#endif
 }
-
 #if defined _ALS_OnPlayerConnect
-    #undef OnPlayerConnect
+	#undef OnPlayerConnect
 #else
-    #define _ALS_OnPlayerConnect
+	#define _ALS_OnPlayerConnect
 #endif
 #define OnPlayerConnect Vox_OnPlayerConnect
 #if defined Vox_OnPlayerConnect
-    forward Vox_OnPlayerConnect(playerid);
+	forward Vox_OnPlayerConnect(playerid);
 #endif
-
 
 public OnPlayerDisconnect(playerid, reason)
 {
-    Vox_CleanupPlayer(playerid);
+	Vox_CleanupPlayer(playerid);
 
-    #if defined Vox_OnPlayerDisconnect
-        return Vox_OnPlayerDisconnect(playerid, reason);
-    #else
-        return 1;
-    #endif
+	#if defined Vox_OnPlayerDisconnect
+		return Vox_OnPlayerDisconnect(playerid, reason);
+	#else
+		return 1;
+	#endif
 }
-
 #if defined _ALS_OnPlayerDisconnect
-    #undef OnPlayerDisconnect
+	#undef OnPlayerDisconnect
 #else
-    #define _ALS_OnPlayerDisconnect
+	#define _ALS_OnPlayerDisconnect
 #endif
 #define OnPlayerDisconnect Vox_OnPlayerDisconnect
 #if defined Vox_OnPlayerDisconnect
-    forward Vox_OnPlayerDisconnect(playerid, reason);
+	forward Vox_OnPlayerDisconnect(playerid, reason);
 #endif
 
-#endif // VOX_DISABLE_AUTOCLEANUP
-
-// =============================================================================
-// ALS Hooking: OnPlayerActivationKeyPress & OnPlayerActivationKeyRelease
-// =============================================================================
+#endif // !defined VOX_DISABLE_AUTOCLEANUP
 
 #if !defined VOX_DISABLE_KEYHOOKS
 
-public OnPlayerActivationKeyPress(SV_UINT:playerid, SV_UINT:keyid)
+public SV_VOID:OnPlayerActivationKeyPress(SV_UINT:playerid, SV_UINT:keyid)
 {
-    new p = _:playerid;
-    new k = _:keyid;
+	new p = _:playerid;
+	new k = _:keyid;
 
-    if (k == g_VoxLocalKey)
-    {
-        if (g_VoxLocalEnabled[p] && !g_VoxLocalMuted[p])
-        {
-            if (g_VoxLocalStream[p] != SV_NULL)
-            {
-                SvAttachSpeakerToStream(g_VoxLocalStream[p], p);
-                SvStartRecord(p);
-                g_VoxLocalTalking[p] = true;
-                #if !defined VOX_DISABLE_CALLBACKS
-                    CallLocalFunction("OnVoxPlayerLocalTalkStart", "i", p);
-                #endif
-            }
-        }
-    }
-    else if (k == g_VoxHTKey)
-    {
-        if (g_VoxHTEnabled[p])
-        {
-            Vox_SetHTTransmitting(p, true);
-        }
-    }
+	if (p >= 0 && p < MAX_PLAYERS && !s_Vox[p][eVoxMuted])
+	{
+		if (k == s_VoxKeys[_:VOX_KEY_LOCAL])
+		{
+			if (s_Vox[p][eVoxLocal] && !s_Vox[p][eVoxLocalMuted] &&
+			    (s_Vox[p][eVoxPartner] == INVALID_PLAYER_ID || s_Vox[p][eVoxCallKeepLocal]) &&
+			    s_Vox[p][eVoxLocalStream] != SV_NULL)
+			{
+				SvAttachSpeakerToStream(s_Vox[p][eVoxLocalStream], p);
+				SvStartRecord(p);
+				s_Vox[p][eVoxTalking] = true;
 
-    #if defined Vox_OnPlayerActivationKeyPress
-        return Vox_OnPlayerActivationKeyPress(playerid, keyid);
-    #else
-        return 1;
-    #endif
+				#if !defined VOX_DISABLE_CALLBACKS
+					if (funcidx("OnVoxTalk") != -1)
+					{
+						CallLocalFunction("OnVoxTalk", "ii", p, 1);
+					}
+				#endif
+			}
+		}
+		else if (k == s_VoxKeys[_:VOX_KEY_RADIO])
+		{
+			if (s_Vox[p][eVoxRadio])
+			{
+				Vox_RadioTalk(p, true);
+			}
+		}
+		else if (k == s_VoxKeys[_:VOX_KEY_ADMIN])
+		{
+			if (s_Vox[p][eVoxAdmin])
+			{
+				Vox_AdminTalk(p, true);
+			}
+		}
+	}
+
+	#if defined Vox_OnKeyPress
+		Vox_OnKeyPress(playerid, keyid);
+	#endif
 }
-
 #if defined _ALS_OnPlayerActivationKeyPress
-    #undef OnPlayerActivationKeyPress
+	#undef OnPlayerActivationKeyPress
 #else
-    #define _ALS_OnPlayerActivationKeyPress
+	#define _ALS_OnPlayerActivationKeyPress
 #endif
-#define OnPlayerActivationKeyPress Vox_OnPlayerActivationKeyPress
-#if defined Vox_OnPlayerActivationKeyPress
-    forward SV_VOID:Vox_OnPlayerActivationKeyPress(SV_UINT:playerid, SV_UINT:keyid);
+#define OnPlayerActivationKeyPress Vox_OnKeyPress
+#if defined Vox_OnKeyPress
+	forward SV_VOID:Vox_OnKeyPress(SV_UINT:playerid, SV_UINT:keyid);
 #endif
 
-
-public OnPlayerActivationKeyRelease(SV_UINT:playerid, SV_UINT:keyid)
+public SV_VOID:OnPlayerActivationKeyRelease(SV_UINT:playerid, SV_UINT:keyid)
 {
-    new p = _:playerid;
-    new k = _:keyid;
+	new p = _:playerid;
+	new k = _:keyid;
 
-    if (k == g_VoxLocalKey)
-    {
-        if (g_VoxLocalTalking[p])
-        {
-            if (g_VoxLocalStream[p] != SV_NULL)
-            {
-                SvDetachSpeakerFromStream(g_VoxLocalStream[p], p);
-            }
-            g_VoxLocalTalking[p] = false;
+	if (p >= 0 && p < MAX_PLAYERS)
+	{
+		if (k == s_VoxKeys[_:VOX_KEY_LOCAL])
+		{
+			Vox_StopLocalTalk(p);
+		}
+		else if (k == s_VoxKeys[_:VOX_KEY_RADIO])
+		{
+			if (s_Vox[p][eVoxRadioTalking]) Vox_RadioTalk(p, false);
+		}
+		else if (k == s_VoxKeys[_:VOX_KEY_ADMIN])
+		{
+			if (s_Vox[p][eVoxAdminTalking]) Vox_AdminTalk(p, false);
+		}
+	}
 
-            // Stop recording only if not in HT transmit, admin broadcast, or active phone call
-            if (!g_VoxHTTransmitting[p] && !g_VoxAdminBroadcasting[p] && g_VoxPhonePartner[p] == INVALID_PLAYER_ID)
-            {
-                SvStopRecord(p);
-            }
-
-            #if !defined VOX_DISABLE_CALLBACKS
-                CallLocalFunction("OnVoxPlayerLocalTalkStop", "i", p);
-            #endif
-        }
-    }
-    else if (k == g_VoxHTKey)
-    {
-        if (g_VoxHTTransmitting[p])
-        {
-            Vox_SetHTTransmitting(p, false);
-        }
-    }
-
-    #if defined Vox_OnPlayerActivationKeyRelease
-        return Vox_OnPlayerActivationKeyRelease(playerid, keyid);
-    #else
-        return 1;
-    #endif
+	#if defined Vox_OnKeyRelease
+		Vox_OnKeyRelease(playerid, keyid);
+	#endif
 }
-
 #if defined _ALS_OnPlayerActivationKeyRelease
-    #undef OnPlayerActivationKeyRelease
+	#undef OnPlayerActivationKeyRelease
 #else
-    #define _ALS_OnPlayerActivationKeyRelease
+	#define _ALS_OnPlayerActivationKeyRelease
 #endif
-#define OnPlayerActivationKeyRelease Vox_OnPlayerActivationKeyRelease
-#if defined Vox_OnPlayerActivationKeyRelease
-    forward SV_VOID:Vox_OnPlayerActivationKeyRelease(SV_UINT:playerid, SV_UINT:keyid);
+#define OnPlayerActivationKeyRelease Vox_OnKeyRelease
+#if defined Vox_OnKeyRelease
+	forward SV_VOID:Vox_OnKeyRelease(SV_UINT:playerid, SV_UINT:keyid);
 #endif
 
-#endif // VOX_DISABLE_KEYHOOKS
+#endif // !defined VOX_DISABLE_KEYHOOKS
+
+// ----------------------------------------------------------------------------
+// Optional v1.0 Backwards-Compatibility Aliases (define VOX_NO_COMPAT to disable)
+// ----------------------------------------------------------------------------
+
+#if !defined VOX_NO_COMPAT
+	#define Vox_SetLocalVoiceEnabled     Vox_SetLocal
+	#define Vox_IsLocalVoiceEnabled      Vox_HasLocal
+	#define Vox_SetLocalVoiceDistance    Vox_SetRange
+	#define Vox_GetLocalVoiceDistance    Vox_GetRange
+	#define Vox_SetDefaultLocalDistance  Vox_SetDefaultRange
+	#define Vox_GetDefaultLocalDistance  Vox_GetDefaultRange
+	#define Vox_MutePlayerLocal          Vox_MuteLocal
+	#define Vox_IsPlayerLocalMuted       Vox_IsLocalMuted
+	#define Vox_IsPlayerLocalTalking     Vox_IsTalking
+	#define Vox_SetHTEnabled             Vox_SetRadio
+	#define Vox_IsHTEnabled              Vox_HasRadio
+	#define Vox_SetHTFrequency           Vox_SetFreq
+	#define Vox_GetHTFrequency           Vox_GetFreq
+	#define Vox_SetHTTransmitting        Vox_RadioTalk
+	#define Vox_IsHTTransmitting         Vox_IsRadioTalking
+	#define Vox_LockHTFrequency          Vox_LockFreq
+	#define Vox_IsHTFrequencyLocked      Vox_IsFreqLocked
+	#define Vox_GetHTFrequencyListeners  Vox_CountFreq
+	#define Vox_StartPhoneCall           Vox_Call
+	#define Vox_EndPhoneCall             Vox_Hangup
+	#define Vox_IsInPhoneCall            Vox_InCall
+	#define Vox_GetPhoneCallPartner      Vox_GetPartner
+	#define Vox_SetPhoneCallMuted        Vox_MuteCall
+	#define Vox_IsPhoneCallMuted         Vox_IsCallMuted
+	#define Vox_SetAdminVoiceEnabled     Vox_SetAdmin
+	#define Vox_IsAdminVoiceEnabled      Vox_IsAdmin
+	#define Vox_SetAdminVoiceMode        Vox_AdminTalk
+	#define Vox_IsAdminVoiceBroadcasting Vox_IsAdminTalking
+	#define Vox_MutePlayerGlobal         Vox_DeafenAdmin
+	#define Vox_IsPlayerGlobalMuted      Vox_IsAdminDeafened
+
+	stock bool:Vox_SetLocalKey(key) { return Vox_SetKey(VOX_KEY_LOCAL, key); }
+	stock Vox_GetLocalKey()         { return Vox_GetKey(VOX_KEY_LOCAL); }
+	stock bool:Vox_SetHTKey(key)    { return Vox_SetKey(VOX_KEY_RADIO, key); }
+	stock Vox_GetHTKey()            { return Vox_GetKey(VOX_KEY_RADIO); }
+#endif
