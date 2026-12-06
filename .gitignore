@@ -7,3 +7,7 @@
 !test.pwn
 !include/
 !include/omp_vox.inc
+!filterscripts/
+!filterscripts/omp_vox_fs.pwn
+!examples/
+!examples/gamemode_example.pwn
